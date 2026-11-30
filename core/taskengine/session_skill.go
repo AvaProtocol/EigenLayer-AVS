@@ -371,6 +371,17 @@ func (r *simulationGrantReports) on(chain int64) *SessionGrantReport {
 	return r.chains[chain]
 }
 
+// lookup returns observations already recorded on chain. Static verdicts
+// can include networks that the simulation never reached.
+func (r *simulationGrantReports) lookup(chain int64) *SessionGrantReport {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.chains[chain]
+}
+
 // SessionGrantReport records one network's grant misses while a simulate VM is in report
 // mode. Production sends leave it nil, so they stay fail-closed.
 // Token totals decoded from calldata here are the advisory verdict only.
@@ -398,9 +409,8 @@ type SessionGrantReport struct {
 	RunSends []runSend
 }
 
-// runSend is one contract call or ETH transfer the simulation made, with
-// the workflow node that made it. A loop iteration's send
-// is its loop's (VM.workflowNodeOf).
+// runSend records one call or ETH transfer on the owning report's network.
+// The node is the parent loop for sends made by a loop iteration.
 type runSend struct {
 	node string
 	// call is the contract call; nil for an ETH transfer.
@@ -2967,7 +2977,7 @@ func simulatePerRun(task *avsproto.Task, settings map[string]any, chainID int64,
 	if task != nil {
 		need = budgetNeedForTask(task, settings, chainID, now)
 	}
-	sends := reports.on(chainID).runSends()
+	sends := reports.lookup(chainID).runSends()
 	saw := len(sends) > 0
 	if (need == nil || !need.HasFundMove) && !saw {
 		return nil
@@ -3253,7 +3263,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 	}
 	perRun := simulatePerRun(task.Task, settings, perRunChain, reports, sched.Now)
 	if len(needs) == 0 {
-		report := reports.on(chainID)
+		report := reports.lookup(chainID)
 		var policy *model.SessionPolicy
 		if report != nil {
 			policy, _, _, _, _, _, _, _, _ = report.snapshot()
@@ -3263,7 +3273,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 		return
 	}
 	policyFor := func(chain int64) (*model.SessionPolicy, error) {
-		if report := reports.on(chain); report != nil {
+		if report := reports.lookup(chain); report != nil {
 			if policy, _, _, _, _, _, _, _, _ := report.snapshot(); policy != nil {
 				return policy, nil
 			}
@@ -3297,7 +3307,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 		if need == nil || !need.HasFundMove {
 			continue
 		}
-		chainReport := reports.on(chain)
+		chainReport := reports.lookup(chain)
 		policy, err := perRunPolicy, perRunPolicyErr
 		if chain != perRunChain {
 			policy, err = policyFor(chain)
@@ -3341,7 +3351,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 		}
 	}
 	if worst == nil {
-		worst = BuildAuthorization(nil, nil, reports.on(chainID), sched)
+		worst = BuildAuthorization(nil, nil, reports.lookup(chainID), sched)
 	}
 	auth.Result = withPerRun(worst, perRun)
 }

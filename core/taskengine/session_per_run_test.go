@@ -510,7 +510,9 @@ func TestSimulatePerRunIsForTheSimulatedNetwork(t *testing.T) {
 		require.Equal(t, "", perRunCapOf(got.PerRun, baseUSDC), "attempt %d", attempt)
 	}
 
-	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, nil, base)
+	reports := &simulationGrantReports{}
+	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, reports, base)
+	require.Empty(t, reports.chains, "a verdict built from static nodes must not create observations")
 	require.Equal(t, base, got.Required.ChainID)
 	require.Equal(t, "9", perRunCapOf(got.PerRun, baseUSDC))
 	require.Equal(t, "", perRunCapOf(got.PerRun, skillUSDC))
