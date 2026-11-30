@@ -139,6 +139,9 @@ func (n *Engine) settleBudgetHold(h *BudgetHold, records []*BudgetPolicyPreparat
 		if err := n.activateBudgetChange(updates, winner); err != nil {
 			return err
 		}
+		if len(winner.Intent.DropTaskIDs) != 0 {
+			return n.releaseBudgetWithDroppedTasks(updates, h, winner)
+		}
 	}
 	return n.releaseBudgetHold(updates, h)
 }
@@ -169,14 +172,59 @@ func (n *Engine) activateBudgetChange(updates map[string][]byte, winner *BudgetP
 	return putBudgetChange(updates, winner)
 }
 
-func (n *Engine) releaseBudgetHold(updates map[string][]byte, h *BudgetHold) error {
+// Commit the paused workflows, policy and hold together. Older preparations
+// stored the requested IDs, so intersect them with the owner's enabled
+// workflows on this runner again. Deleted or already paused setups need no work.
+func (n *Engine) releaseBudgetWithDroppedTasks(updates map[string][]byte, h *BudgetHold, p *BudgetPolicyPreparation) error {
+	n.workflowStatusMu.Lock()
+	defer n.workflowStatusMu.Unlock()
+	var deletes [][]byte
+	tasks, err := n.enabledTasksForRunnerMatching(p.Owner, p.Wallet, func(id string) bool {
+		return taskDropped(id, p.Intent.DropTaskIDs)
+	}, func(key []byte) { deletes = append(deletes, key) })
+	if err != nil {
+		return err
+	}
+	var dropped []string
+	for _, task := range tasks {
+		if !task.OwnedBy(p.Owner) || !strings.EqualFold(task.SmartWalletAddress, p.Wallet.Hex()) || !usesBudgetChain(task, p.ChainID) {
+			continue
+		}
+		deletes = append(deletes, WorkflowStorageKey(task.Id, task.Status))
+		task.SetDisabled()
+		raw, err := task.ToJSON()
+		if err != nil {
+			return err
+		}
+		updates[string(WorkflowStorageKey(task.Id, task.Status))] = raw
+		updates[string(TaskUserKey(task))] = []byte(fmt.Sprintf("%d", task.Status))
+		dropped = append(dropped, task.Id)
+	}
+	if err := n.releaseBudgetHold(updates, h, deletes...); err != nil {
+		return err
+	}
+	for _, id := range dropped {
+		n.untrackDisabledWorkflow(id)
+	}
+	return nil
+}
+
+func (n *Engine) releaseBudgetHold(updates map[string][]byte, h *BudgetHold, deletes ...[]byte) error {
 	h.Released = true
 	if err := putBudgetJSON(updates, budgetHoldKey(h), h); err != nil {
 		return err
 	}
 	// Authority activation, all attempt states and hold release commit together.
 	// A failed commit cannot accidentally let session sends resume.
-	return atomicBudgetWrite(n.db, updates)
+	if err := atomicBudgetWrite(n.db, updates, deletes...); err != nil {
+		return err
+	}
+	// Coalesce releases. Never run a resume while holding settlement locks.
+	select {
+	case n.wakeSweepRequested <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // An owner may consume the nonce directly. That settles the original hashes,

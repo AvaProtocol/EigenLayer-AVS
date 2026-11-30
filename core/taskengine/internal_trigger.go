@@ -1,14 +1,19 @@
 package taskengine
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	avsproto "github.com/AvaProtocol/EigenLayer-AVS/protobuf"
+	"github.com/dgraph-io/badger/v4"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // validateAwaitOperatorCoverage rejects, at create time, a chain-event Await whose
@@ -113,52 +118,184 @@ func (n *Engine) gcDurableStateForTask(taskID string) {
 	}
 }
 
-// sweepExpiredWaits fails WAITING executions whose wake timed out (a stuck bridge, an
-// approver who never responded) and GCs their durable state. Runs on the periodic
-// scan loop, so a wait whose timeout passed while no operator was up still resolves.
-func (n *Engine) sweepExpiredWaits() {
+// Retry matched events and expire waits whose deadline passed without a match.
+func (n *Engine) sweepWaits(ctx context.Context) {
 	wakes, err := loadAllWakeSubscriptions(n.db, n.logger)
 	if err != nil {
-		n.logger.Error("sweep expired waits: load wakes", "error", err)
+		n.logger.Error("sweep waits: load wakes", "error", err)
 		return
 	}
 	now := time.Now().UnixMilli()
-	var executor *WorkflowExecutor
+	var workers errgroup.Group
+	workers.SetLimit(4)
 	for executionID, wake := range wakes {
-		if wake.TimeoutAt <= 0 || wake.TimeoutAt > now {
+		if ctx.Err() != nil {
+			break
+		}
+		if wake.MatchedEvent == nil && wake.TimeoutAt > now {
 			continue
 		}
-		task, err := n.GetWorkflowByID(wake.TaskID)
-		if err != nil {
-			// Only GC when the task is genuinely gone. On a corrupted/transient error,
-			// preserve the durable state so the problem stays diagnosable + recoverable.
-			if status.Code(err) == codes.NotFound {
-				_ = deleteCheckpoint(n.db, executionID)
-				_ = deleteWakeSubscription(n.db, executionID)
-			} else {
-				n.logger.Error("sweep expired waits: load task", "task_id", wake.TaskID, "execution_id", executionID, "error", err)
+		workers.Go(func() error {
+			if err := n.sweepWake(ctx, executionID, now); err != nil && ctx.Err() == nil {
+				n.logger.Error("sweep wait", "execution_id", executionID, "error", err)
 			}
-			continue
-		}
-		if executor == nil {
-			executor = NewExecutor(n.ResolveSmartWalletConfig(n.defaultChainID()), n.db, n.logger, n, n.priceService)
-		}
-		// Serialize against a concurrent resume of the same execution (exactly-once):
-		// a signal landing as the sweep expires must not double-finalize.
-		mu := n.executionMutex(executionID)
-		mu.Lock()
-		_, expireErr := executor.ExpireWait(task, executionID)
-		mu.Unlock()
-		if expireErr != nil {
-			n.logger.Error("sweep expired waits: expire", "execution_id", executionID, "error", expireErr)
-			continue
-		}
-		// Deregistration only applies to chain-event waits (operator-watched triggers).
-		if wake.Kind == WakeChainEvent {
-			n.deregisterInternalTrigger(executionID)
-		}
-		n.logger.Info("expired timed-out wait", "execution_id", executionID, "task_id", wake.TaskID)
+			return nil
+		})
 	}
+	_ = workers.Wait()
+}
+
+func (n *Engine) sweepWake(ctx context.Context, executionID string, now int64) error {
+	mu := n.executionMutex(executionID)
+	mu.Lock()
+	defer mu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Delivery may have captured a log, finished, or armed a different wait
+	// under the same execution ID since the scan took its snapshot.
+	wake, err := loadWakeSubscription(n.db, executionID)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if wake.MatchedEvent == nil && wake.TimeoutAt > now {
+		return nil
+	}
+	_, err = n.settleWakeLocked(ctx, executionID, wake)
+	return err
+}
+
+// Status changes move the workflow between keys. Confirm an apparent deletion
+// under the status lock before either the operator sync or the sweep discards a wake.
+func (n *Engine) workflowForWake(taskID string) (*model.Workflow, error) {
+	task, err := n.GetWorkflowByID(taskID)
+	if status.Code(err) != codes.NotFound {
+		return task, err
+	}
+	n.workflowStatusMu.Lock()
+	defer n.workflowStatusMu.Unlock()
+	return n.GetWorkflowByID(taskID)
+}
+
+// Caller owns the execution lock. Matched events have a separate admission deadline.
+func (n *Engine) settleWakeLocked(ctx context.Context, executionID string, wake *WakeSubscription) (*ExecutionState, error) {
+	executor := NewExecutor(n.ResolveSmartWalletConfig(n.defaultChainID()), n.db, n.logger, n, n.priceService)
+	if wake.MatchedEvent != nil {
+		return executor.resumeMatchedEvent(ctx, executionID, wake)
+	}
+	task, err := n.workflowForWake(wake.TaskID)
+	if status.Code(err) == codes.NotFound {
+		_ = deleteCheckpoint(n.db, executionID)
+		_ = deleteWakeSubscription(n.db, executionID)
+		return &ExecutionState{Status: "not_found", Message: "workflow no longer exists"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := executor.ExpireWait(task, executionID); err != nil {
+		return nil, err
+	}
+	if wake.Kind == WakeChainEvent {
+		n.deregisterInternalTrigger(executionID)
+	}
+	return &ExecutionState{Status: "wake_expired"}, nil
+}
+
+// The retry window starts when the gateway receives the first matching log.
+const matchedEventRetryWindow = 6 * time.Hour
+
+var errMatchedEventExpired = errors.New("The chain event arrived, but this run could not resume within six hours. The remaining steps did not start.")
+
+// Caller holds the execution lock. Reading history by ID lets the gateway record
+// a deferral or expiry even when the workflow itself is temporarily unreadable.
+func (x *WorkflowExecutor) resumeMatchedEvent(ctx context.Context, id string, wake *WakeSubscription) (*ExecutionState, error) {
+	execution, err := x.loadExecutionForResume(wake.TaskID, id)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		_ = deleteCheckpoint(x.db, id)
+		_ = deleteWakeSubscription(x.db, id)
+		return &ExecutionState{Status: "not_found", Message: "execution no longer exists"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	finish := func(outcome avsproto.ExecutionStatus, reason, state string) (*ExecutionState, error) {
+		if _, err := x.finishWait(wake.TaskID, id, execution, outcome, reason); err != nil {
+			return nil, err
+		}
+		return &ExecutionState{Status: state, Message: reason}, nil
+	}
+	if execution.Status == avsproto.ExecutionStatus_EXECUTION_STATUS_PENDING && execution.WaitReason == resumingMatchedEvent {
+		return finish(avsproto.ExecutionStatus_EXECUTION_STATUS_ERROR,
+			"Gateway interrupted while resuming the matched event. Check transaction history before running again.", "wake_interrupted")
+	}
+	if execution.Status != avsproto.ExecutionStatus_EXECUTION_STATUS_WAITING {
+		_ = deleteCheckpoint(x.db, id)
+		_ = deleteWakeSubscription(x.db, id)
+		return &ExecutionState{Status: "wake_delivered"}, nil
+	}
+	if wake.MatchedAt == 0 {
+		// The first version of this record stored the log without a timestamp.
+		// Its original deadline and the first recovery scan are both upper bounds.
+		wake.MatchedAt = min(wake.TimeoutAt, time.Now().UnixMilli())
+		if err := persistWakeSubscription(x.db, id, wake); err != nil {
+			return nil, err
+		}
+	}
+	resumeBy := time.UnixMilli(wake.MatchedAt).Add(matchedEventRetryWindow)
+	if !time.Now().Before(resumeBy) {
+		return finish(avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, errMatchedEventExpired.Error(), "wake_expired")
+	}
+	ctx, cancel := context.WithDeadline(ctx, resumeBy)
+	defer cancel()
+	task, err := x.engine.workflowForWake(wake.TaskID)
+	switch status.Code(err) {
+	case codes.Unavailable:
+		return x.deferMatchedEvent(wake.TaskID, id, execution, "Chain event received. Waiting for the gateway to read the workflow.")
+	case codes.NotFound:
+		_ = deleteCheckpoint(x.db, id)
+		_ = deleteWakeSubscription(x.db, id)
+		return &ExecutionState{Status: "not_found", Message: "workflow no longer exists"}, nil
+	case codes.OK:
+	default:
+		return nil, err
+	}
+
+	signal := &Signal{ExecutionID: id, Kind: WakeChainEvent, Payload: wake.MatchedEvent.GetData()}
+	_, err = x.advance(ctx, task, id, signal, execution, resumeBy)
+	var hold *BudgetPolicyError
+	switch {
+	case err == nil:
+		return &ExecutionState{Status: "wake_delivered", TaskStillEnabled: true, Message: "resumed execution " + id}, nil
+	case errors.Is(err, errWorkflowDisabled):
+		if _, saveErr := x.finishWait(wake.TaskID, id, execution, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED,
+			"Workflow was paused before the matched event could resume this run."); saveErr != nil {
+			return nil, saveErr
+		}
+		return nil, err
+	case errors.Is(err, errMatchedEventExpired):
+		return finish(avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, err.Error(), "wake_expired")
+	case errors.Is(err, ErrBudgetReadUnavailable), errors.As(err, &hold) && hold.Code == BudgetChangingCode:
+		return x.deferMatchedEvent(wake.TaskID, id, execution, "Chain event received. Waiting for the wallet budget to allow this run to resume.")
+	default:
+		return nil, err
+	}
+}
+
+func (x *WorkflowExecutor) deferMatchedEvent(taskID, id string, execution *avsproto.Execution, reason string) (*ExecutionState, error) {
+	if execution.WaitReason != reason {
+		execution.WaitReason = reason
+		raw, err := protojson.Marshal(execution)
+		if err != nil {
+			return nil, err
+		}
+		if err := x.db.Set(taskExecutionKeyByID(taskID, id), raw); err != nil {
+			return nil, err
+		}
+	}
+	return &ExecutionState{Status: "wake_deferred", Message: reason}, nil
 }
 
 // internalTriggerPrefix namespaces the synthetic task IDs that stand in for a
@@ -197,20 +334,20 @@ func (n *Engine) pendingChainEventTriggers() []*model.Workflow {
 	}
 	out := make([]*model.Workflow, 0, len(wakes))
 	for executionID, wake := range wakes {
-		if wake.Kind != WakeChainEvent || wake.ChainEvent == nil {
+		if wake.Kind != WakeChainEvent || wake.ChainEvent == nil || wake.MatchedEvent != nil {
 			continue
 		}
 		// GC a wake whose workflow has been deleted (e.g. DELETE /workflows/{id})
 		// instead of streaming an internal trigger that can never resume — otherwise
 		// operators keep watching it until the timeout sweep eventually clears it.
 		// NotFound only; a transient/corrupt error preserves the state for recovery.
-		if _, err := n.GetWorkflowByID(wake.TaskID); err != nil {
+		if _, err := n.workflowForWake(wake.TaskID); err != nil {
 			if status.Code(err) == codes.NotFound {
 				_ = deleteCheckpoint(n.db, executionID)
 				_ = deleteWakeSubscription(n.db, executionID)
 				n.logger.Warn("gc orphaned wake: workflow gone", "execution_id", executionID, "task_id", wake.TaskID)
 			} else {
-				// Transient/corrupt error — preserve the state, but surface it (mirrors sweepExpiredWaits).
+				// Transient/corrupt error — preserve the state, but surface it (mirrors sweepWaits).
 				n.logger.Error("internal-trigger sync: resolve task for wake", "execution_id", executionID, "task_id", wake.TaskID, "error", err)
 			}
 			continue
@@ -233,42 +370,37 @@ func (n *Engine) pendingChainEventTriggers() []*model.Workflow {
 	return out
 }
 
-// deliverChainEventWake routes an operator's notification for an internal trigger
-// (itrig_<execId>) to its suspended execution: resolve the task from the wake, build
-// a chain-event Signal from the matched event output, and advance the execution.
-// A duplicate or late fire is a safe no-op — the wake is gone once resumed, and
-// Advance only acts on a still-WAITING execution.
+// Persist the first on-time match before acknowledging it to the operator.
 func (n *Engine) deliverChainEventWake(executionID string, payload *avsproto.NotifyTriggersReq) (*ExecutionState, error) {
-	// Serialize against any other resume of this execution (a duplicate operator notify
-	// or a concurrent external signal) so the load-wake → run sequence is exactly-once.
-	// The gate read below must be inside the lock: the loser then finds no wake and no-ops.
+	receivedAt := time.Now().UnixMilli()
 	mu := n.executionMutex(executionID)
 	mu.Lock()
 	defer mu.Unlock()
 
 	wake, err := loadWakeSubscription(n.db, executionID)
-	if err != nil {
-		// No pending wait — already resumed, timed out, or GC'd. Nothing to do.
+	if errors.Is(err, badger.ErrKeyNotFound) {
 		return &ExecutionState{Status: "not_found", Message: "no pending wait for " + executionID}, nil
 	}
-	task, err := n.GetWorkflowByID(wake.TaskID)
 	if err != nil {
-		return &ExecutionState{Status: "not_found", Message: "task " + wake.TaskID + " for wake " + executionID + " not found"}, nil
+		return nil, err
 	}
-
-	var eventOutput *structpb.Value
-	if out, ok := ExtractTriggerOutput(payload.TriggerOutput).(*avsproto.EventTrigger_Output); ok && out != nil {
-		eventOutput = out.GetData()
+	if wake.Kind != WakeChainEvent {
+		return nil, fmt.Errorf("execution %s is not waiting for a chain event", executionID)
 	}
-
-	executor := NewExecutor(n.ResolveSmartWalletConfig(n.defaultChainID()), n.db, n.logger, n, n.priceService)
-	signal := &Signal{ExecutionID: executionID, Kind: WakeChainEvent, Payload: eventOutput}
-	if _, err := executor.DeliverSignal(task, signal); err != nil {
-		n.logger.Error("internal-trigger wake: deliver signal", "execution_id", executionID, "error", err)
-		return &ExecutionState{Status: "error", Message: err.Error()}, err
+	if wake.MatchedEvent != nil {
+		return &ExecutionState{Status: "wake_deferred", Message: "Matched event already stored"}, nil
 	}
-	// The wake it watched is consumed — tell operators to stop. A re-suspend on a new
-	// chain-event wake re-registers via the next sync.
+	if receivedAt > wake.TimeoutAt {
+		return nil, fmt.Errorf("the wait for execution %s has timed out", executionID)
+	}
+	wake.MatchedAt = receivedAt
+	wake.MatchedEvent = payload.GetEventTrigger()
+	if wake.MatchedEvent == nil {
+		wake.MatchedEvent = &avsproto.EventTrigger_Output{}
+	}
+	if err := persistWakeSubscription(n.db, executionID, wake); err != nil {
+		return nil, err
+	}
 	n.deregisterInternalTrigger(executionID)
-	return &ExecutionState{Status: "wake_delivered", TaskStillEnabled: true, Message: "resumed execution " + executionID}, nil
+	return n.settleWakeLocked(context.Background(), executionID, wake)
 }

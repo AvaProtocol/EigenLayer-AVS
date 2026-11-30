@@ -450,7 +450,7 @@ func (n *Engine) recheckBudgetDerivation(ctx context.Context, p *BudgetPolicyPre
 	if e != nil {
 		return e
 	}
-	kept, _ := tasksExceptDropped(workflowTasks(tasks), p.Intent.DropTaskIDs)
+	kept, _ := budgetTasksExceptDropped(workflowTasks(tasks), p.Intent.DropTaskIDs, p.ChainID)
 	rawTasks := make([]json.RawMessage, 0, len(kept))
 	for _, task := range kept {
 		raw, marshalErr := protojson.Marshal(task)

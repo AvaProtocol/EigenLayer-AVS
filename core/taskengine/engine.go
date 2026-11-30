@@ -246,16 +246,14 @@ type Engine struct {
 	// Never acquire an outer lock while holding an inner lock.
 	// lock is a leaf lock: critical sections must only do map reads/writes,
 	// never call functions that acquire streamsMutex or assignmentMutex.
+	workflowStatusMu sync.RWMutex // Serializes workflow status moves and deletion with budget activation.
 	tasks            map[string]*model.Workflow
 	lock             *sync.Mutex
 	trackSyncedTasks map[string]*operatorState
 
-	// orphanScanCtx / orphanScanCancel govern the periodic orphan-task
-	// scan started in MustStart (gateway mode only). Cancelling lets
-	// Stop() exit the loop immediately instead of waiting up to 5
-	// minutes for the next tick.
-	orphanScanCtx    context.Context
-	orphanScanCancel context.CancelFunc
+	maintenanceCancel  context.CancelFunc
+	maintenanceDone    chan struct{}
+	wakeSweepRequested chan struct{}
 
 	// executionRetentionCancel stops the execution-history sweep started in
 	// MustStart (execution_retention.go); executionRetentionDone closes once
@@ -381,6 +379,7 @@ func New(db storage.Storage, config *config.Config, queue *apqueue.Queue, logger
 		lock:                &sync.Mutex{},
 		tasks:               make(map[string]*model.Workflow),
 		trackSyncedTasks:    make(map[string]*operatorState),
+		wakeSweepRequested:  make(chan struct{}, 1),
 		operatorStreams:     make(map[string]avsproto.Node_SyncMessagesServer),
 		streamsMutex:        &sync.RWMutex{},
 		taskAssignments:     make(map[string]string),
@@ -763,16 +762,17 @@ func (n *Engine) Stop() {
 		cancel()
 	}
 
-	// Stop the orphan-scan loop promptly (gateway mode only — nil
-	// cancel is a no-op).
-	if n.orphanScanCancel != nil {
-		n.orphanScanCancel()
+	if n.maintenanceCancel != nil {
+		n.maintenanceCancel()
 	}
 	if n.executionRetentionCancel != nil {
 		n.executionRetentionCancel()
 	}
 	// The aggregator closes the DB right after Stop returns. A sweep stops at
 	// its next key or batch, or after the value-log GC round in progress.
+	if n.maintenanceDone != nil {
+		<-n.maintenanceDone
+	}
 	if n.executionRetentionDone != nil {
 		<-n.executionRetentionDone
 	}
@@ -1068,19 +1068,11 @@ func (n *Engine) MustStart() error {
 	// Start the batch notification processor
 	go n.processBatchedNotifications()
 
-	// Periodic orphan scan: degradation (operator drops chain mid-run)
-	// is the common failure mode, so create-time validation isn't
-	// sufficient on its own. Gateway mode only — single-chain
-	// deployments would log noise during operator-cold-start.
-	//
-	// orphanScanCtx is derived from a fresh background context (we
-	// don't have a parent ctx in MustStart) and cancelled from
-	// Stop() so the loop exits within milliseconds of shutdown
-	// instead of waiting up to 5 minutes for the next tick.
-	if n.config != nil && n.config.IsGateway {
-		n.orphanScanCtx, n.orphanScanCancel = context.WithCancel(context.Background())
-		go n.runOrphanScanLoop(n.orphanScanCtx)
-	}
+	// Every engine that accepts chain-event wakes must also retry their delivery.
+	ctx, cancel := context.WithCancel(context.Background())
+	n.maintenanceCancel = cancel
+	n.maintenanceDone = make(chan struct{})
+	go n.runMaintenanceLoop(ctx, n.maintenanceDone)
 
 	// Execution history has no TTL; this keeps the newest
 	// MaxExecutionHistoryPerTask records of each task. Every mode, since every
@@ -1093,16 +1085,30 @@ func (n *Engine) MustStart() error {
 	return nil
 }
 
-// runOrphanScanLoop periodically scans persisted tasks against the
-// connected-operator capability set, logging tasks whose chain has no
-// coverage. 5-minute interval is generous — coverage gaps tend to
-// persist (operator down) or self-heal quickly (subscription
-// reconnect), so polling too aggressively just spams logs.
-//
-// ctx cancellation exits the loop promptly; we don't poll n.shutdown
-// in between ticks because that would still leave a 5-minute
-// worst-case shutdown delay.
-func (n *Engine) runOrphanScanLoop(ctx context.Context) {
+func (n *Engine) runMaintenanceLoop(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	wakesDone := make(chan struct{})
+	go func() {
+		defer close(wakesDone)
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			// Recover persisted matches promptly on startup. A committed budget
+			// release can also wake this loop between periodic recovery scans.
+			n.sweepWaits(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-n.wakeSweepRequested:
+			case <-ticker.C:
+			}
+		}
+	}()
+	defer func() { <-wakesDone }()
+	if n.config == nil || !n.config.IsGateway {
+		<-ctx.Done()
+		return
+	}
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -1111,7 +1117,6 @@ func (n *Engine) runOrphanScanLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			n.scanOrphanedTasks()
-			n.sweepExpiredWaits()
 		}
 	}
 }
@@ -3087,20 +3092,25 @@ func (n *Engine) ListWorkflowsByUser(user *model.User, payload *avsproto.ListTas
 }
 
 func (n *Engine) GetWorkflowByID(taskID string) (*model.Workflow, error) {
+	readFailed := false
 	for statusInt := range avsproto.TaskStatus_name {
-		if rawTaskData, err := n.db.GetKey(n.findTaskKey(taskID, avsproto.TaskStatus(statusInt))); err == nil {
-			task := model.NewWorkflow()
-			err = task.FromStorageData(rawTaskData)
-
-			if err == nil {
-				return task, nil
+		raw, err := n.db.GetKey(n.findTaskKey(taskID, avsproto.TaskStatus(statusInt)))
+		if err != nil {
+			if !errors.Is(err, badger.ErrKeyNotFound) {
+				readFailed = true
 			}
-
-			return nil, status.Errorf(codes.Code(avsproto.ErrorCode_TASK_DATA_CORRUPTED), TaskStorageCorruptedError)
+			continue
 		}
+		task := model.NewWorkflow()
+		if err := task.FromStorageData(raw); err != nil {
+			return nil, status.Error(codes.Code(avsproto.ErrorCode_TASK_DATA_CORRUPTED), TaskStorageCorruptedError)
+		}
+		return task, nil
 	}
-
-	return nil, status.Errorf(codes.NotFound, TaskNotFoundError)
+	if readFailed {
+		return nil, status.Error(codes.Unavailable, StorageUnavailableError)
+	}
+	return nil, status.Error(codes.NotFound, TaskNotFoundError)
 }
 
 func (n *Engine) GetWorkflow(user *model.User, taskID string) (*model.Workflow, error) {
@@ -4469,6 +4479,9 @@ func (n *Engine) GetExecutionCount(user *model.User, payload *avsproto.GetExecut
 func (n *Engine) DeleteWorkflowByUser(user *model.User, taskID string) (*avsproto.DeleteTaskResp, error) {
 	n.logger.Info("🔄 Starting delete task operation", "task_id", taskID, "user", user.Address.String())
 
+	n.workflowStatusMu.Lock()
+	unlockStatus := sync.OnceFunc(n.workflowStatusMu.Unlock)
+	defer unlockStatus()
 	task, err := n.GetWorkflow(user, taskID)
 	if err != nil {
 		n.logger.Warn("❌ Task not found for deletion", "task_id", taskID, "error", err)
@@ -4517,6 +4530,8 @@ func (n *Engine) DeleteWorkflowByUser(user *model.User, taskID string) (*avsprot
 			Id:      taskID,
 		}, nil
 	}
+
+	unlockStatus()
 
 	// GC durable state of any suspended (WAITING) execution this task owned, so its
 	// checkpoint/wake — and any operator internal trigger — don't outlive the workflow.
@@ -4634,6 +4649,30 @@ func (n *Engine) SetWorkflowEnabledByUser(user *model.User, taskID string, enabl
 		task.SetDisabled()
 	}
 
+	// A budget activation takes the authority lock before the workflow status lock.
+	n.workflowStatusMu.Lock()
+	unlockStatus := sync.OnceFunc(n.workflowStatusMu.Unlock)
+	defer unlockStatus()
+	exists, readErr := n.db.Exist(WorkflowStorageKey(taskID, oldStatus))
+	if readErr != nil {
+		return nil, readErr
+	}
+	if !exists {
+		// Another request may have paused or deleted the workflow during
+		// the deploy check. Never recreate a stale status record.
+		current, err := n.GetWorkflow(user, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if current.Status != task.Status {
+			return nil, status.Error(codes.FailedPrecondition, "workflow status changed")
+		}
+		return &avsproto.SetTaskEnabledResp{
+			Success: true, Id: taskID, Status: strings.ToLower(current.Status.String()),
+			PreviousStatus: getTaskStatusString(oldStatus), UpdatedAt: time.Now().UnixMilli(),
+		}, nil
+	}
+
 	// Serialize and persist
 	taskJSON, err := task.ToJSON()
 	if err != nil {
@@ -4671,15 +4710,12 @@ func (n *Engine) SetWorkflowEnabledByUser(user *model.User, taskID string, enabl
 		n.lock.Lock()
 		n.tasks[task.Id] = task
 		n.lock.Unlock()
+		unlockStatus()
 		// Notify operators to start monitoring the task immediately
 		// instead of waiting for the next StreamCheckToOperator ticker cycle
 		n.sendMonitorTaskTriggerToOperators(task)
 	} else {
-		n.lock.Lock()
-		delete(n.tasks, task.Id)
-		n.lock.Unlock()
-		// Notify operators to remove checks immediately
-		n.notifyOperatorsTaskOperation(taskID, avsproto.MessageOp_DisableTask)
+		n.untrackDisabledWorkflow(taskID)
 	}
 
 	statusStr := "disabled"
@@ -4699,8 +4735,17 @@ func (n *Engine) SetWorkflowEnabledByUser(user *model.User, taskID string, enabl
 	}, nil
 }
 
+func (n *Engine) untrackDisabledWorkflow(id string) {
+	n.lock.Lock()
+	delete(n.tasks, id)
+	n.lock.Unlock()
+	n.notifyOperatorsTaskOperation(id, avsproto.MessageOp_DisableTask)
+}
+
 // DisableTask turns off a task without user authentication (for internal use like overload alerts)
 func (n *Engine) DisableWorkflow(taskID string) (bool, error) {
+	n.workflowStatusMu.Lock()
+	defer n.workflowStatusMu.Unlock()
 	n.lock.Lock()
 	task, exists := n.tasks[taskID]
 	n.lock.Unlock()

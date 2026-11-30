@@ -13,10 +13,13 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/preset"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/userop"
+	avsproto "github.com/AvaProtocol/EigenLayer-AVS/protobuf"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type budgetSessionFlight struct {
@@ -165,9 +168,15 @@ func (n *Engine) checkBudgetSessionFlights(ctx context.Context, p *BudgetPolicyP
 	}
 	return nil
 }
+
+var errWorkflowDisabled = status.Error(codes.FailedPrecondition, "workflow is disabled")
+
 func (n *Engine) budgetWorkflowLease(ctx context.Context, task *model.Workflow) (func(), error) {
 	if task == nil || task.Task == nil {
 		return func() {}, nil
+	}
+	if task.Status == avsproto.TaskStatus_Disabled {
+		return nil, errWorkflowDisabled
 	}
 	settings := task.InputVariables["settings"].GetStructValue()
 	runner := task.SmartWalletAddress
@@ -208,6 +217,19 @@ func (n *Engine) budgetWorkflowLease(ctx context.Context, task *model.Workflow) 
 				return nil, budgetChanging(refusal.Detail + " Ava's runs for this wallet are paused.")
 			}
 			return nil, budgetChanging(e.Error())
+		}
+	}
+	// The trigger or queue worker may have loaded the enabled task before
+	// reconciliation paused it. Recheck under the workflow admission lease.
+	if task.Id != "" && n.db != nil {
+		disabled, err := n.db.Exist(WorkflowStorageKey(task.Id, avsproto.TaskStatus_Disabled))
+		if err != nil {
+			unlock()
+			return nil, budgetChanging("Workflow status is unavailable; this run will wait.")
+		}
+		if disabled {
+			unlock()
+			return nil, errWorkflowDisabled
 		}
 	}
 	return unlock, nil

@@ -1680,7 +1680,9 @@ type PreparePolicyRequest struct {
 	DelegatedNativeRecipients *[]DelegatedNativeRecipient `json:"delegatedNativeRecipients,omitempty"`
 
 	// DropTaskIds Enabled tasks this prepare may leave out of the merged grant.
-	// Honored only when `add` is set. Echo the same ids on submit.
+	// For an owner-signed wallet budget, the gateway pauses the named
+	// workflows on this wallet when the budget becomes active. For a
+	// legacy grant prepared with `add`, echo the same ids on submit.
 	// When the runner has a usable grant, a task whose target cannot
 	// be read does not fail prepare and does not add that target.
 	// When there is no usable grant, that task is

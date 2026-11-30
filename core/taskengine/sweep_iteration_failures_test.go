@@ -91,10 +91,9 @@ func publishedLoopFailures(t *testing.T, vm *VM, id string) []any {
 }
 
 // Execute the compiled planner and both loops, with fixture balances in
-// place of the balance provider. The selected zero-balance row has no index.
-func newSweepTestVM(t *testing.T, db storage.Storage, rpcURL string, tokens []common.Address, amount string) *VM {
+// place of the balance provider. A selected zero-balance row has no index.
+func newSweepTestVM(t *testing.T, db storage.Storage, rpcURL string, tokens []common.Address, amount string, selections []any) *VM {
 	t.Helper()
-	selections := []any{tokens[0].Hex(), common.HexToAddress("0x44").Hex(), tokens[1].Hex(), tokens[2].Hex(), budgetNativeToken.Hex()}
 	settings := sweepSettings(selections...)
 	settings["name"], settings["runner"], settings["chain_id"] = "Sweep", spWallet.Hex(), skillSepolia
 	task := sweepTask(t, sweepPlanSource, settings)
@@ -165,7 +164,8 @@ func TestSweepPublishesIterationFailures(t *testing.T) {
 			require.NoError(t, api.RegisterName("eth", chain))
 			server := httptest.NewServer(api)
 			t.Cleanup(server.Close)
-			vm := newSweepTestVM(t, db, server.URL, tokens, amount)
+			selections := []any{tokens[0].Hex(), common.HexToAddress("0x44").Hex(), tokens[1].Hex(), tokens[2].Hex(), budgetNativeToken.Hex()}
+			vm := newSweepTestVM(t, db, server.URL, tokens, amount, selections)
 			var submitted []common.Address
 			keyFor, _ := spKeyFor(t)
 			resolve := NewSessionResolver(db, keyFor, nil)
@@ -236,6 +236,53 @@ func TestSweepPublishesIterationFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A token-only Sweep plans no ETH sends. When the budget refuses one token,
+// the ETH loop has nothing to submit, so it runs with no iterations rather
+// than reading as a send that wasn't tried (found live on Sepolia,
+// 2026-11-25). The token loop's own failure still fails the run.
+func TestTokenOnlySweepRunsItsEmptyEthLoopAfterARefusedSend(t *testing.T) {
+	tokens := []common.Address{common.HexToAddress("0x11"), common.HexToAddress("0x22")}
+	const amount = "40000000"
+	policy := spPolicy("02-budget", spWallet, 2, model.SessionPolicyActive)
+	policy.Sizing, policy.ChainID, policy.Grant.AppliedAt = model.BudgetSizingBudget, skillSepolia, 2
+	chain := &sweepBudgetRPC{tokens: map[common.Address]*big.Int{}}
+	for _, token := range tokens {
+		policy.AllowedActions = append(policy.AllowedActions, model.AllowedAction{Target: &token, Selectors: []string{selectorTransfer}})
+		policy.ERC20SpendCaps = append(policy.ERC20SpendCaps, model.ERC20SpendCap{Token: &token, Amount: amount})
+		chain.tokens[token], _ = new(big.Int).SetString(amount, 10)
+	}
+	chain.tokens[tokens[0]] = big.NewInt(25_000_000)
+	db := testutil.TestMustDB()
+	t.Cleanup(func() { storage.Destroy(db.(*storage.BadgerStorage)) })
+	require.NoError(t, StoreSessionPolicy(db, policy))
+	api := rpc.NewServer()
+	require.NoError(t, api.RegisterName("eth", chain))
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	vm := newSweepTestVM(t, db, server.URL, tokens, amount, []any{tokens[0].Hex(), tokens[1].Hex()})
+	var submitted []common.Address
+	previous := sendUserOpAuto
+	t.Cleanup(func() { sendUserOpAuto = previous })
+	sendUserOpAuto = func(_ *config.SmartWalletConfig, _ common.Address, data []byte, _ *common.Address, _ *big.Int, _ logger.Logger) (*preset.SentUserOp, *types.Receipt, error) {
+		submitted = append(submitted, common.BytesToAddress(data[4:36]))
+		return wellFormedUserOp(spWallet), minedReceipt(1), nil
+	}
+
+	require.NoError(t, vm.Run())
+	sendTokens := dependencyStep(t, vm, "sendTokens")
+	require.False(t, sendTokens.Success)
+	require.Equal(t, []common.Address{tokens[1]}, submitted, "the token the budget allows still goes")
+	sendEth := dependencyStep(t, vm, "sendEth")
+	require.True(t, sendEth.Success, "%s", sendEth.Error)
+	require.Equal(t, avsproto.ErrorCode_ERROR_CODE_UNSPECIFIED, sendEth.ErrorCode)
+	require.NotContains(t, loopMetadata(sendEth), "skipped")
+	require.Empty(t, sendEth.GetLoop().GetData().AsInterface())
+	message, failed, status := vm.AnalyzeExecutionResult()
+	require.Equal(t, ExecutionFailed, status)
+	require.Equal(t, 1, failed)
+	require.NotContains(t, message, "dependent writes skipped")
 }
 
 func TestReconciledSweepReportKeepsOnlyBudgetFailure(t *testing.T) {
