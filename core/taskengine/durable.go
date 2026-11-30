@@ -117,6 +117,10 @@ type WakeSubscription struct {
 	// config so the operator watches it with no new logic.
 	ChainEvent *avsproto.EventTrigger_Config `json:"chainEvent,omitempty"`
 
+	// The first matching log received before TimeoutAt. Once stored, the
+	// gateway owns delivery even if admission outlasts the original deadline.
+	MatchedEvent *avsproto.EventTrigger_Output `json:"matchedEvent,omitempty"`
+
 	// External describes who/what may deliver the wake. Set iff Kind == WakeExternalSignal.
 	External *ExternalSignalSpec `json:"external,omitempty"`
 
@@ -140,6 +144,9 @@ type ExternalSignalSpec struct {
 func (w *WakeSubscription) Validate() error {
 	if w == nil {
 		return fmt.Errorf("nil wake subscription")
+	}
+	if w.MatchedEvent != nil && w.Kind != WakeChainEvent {
+		return fmt.Errorf("matched event requires a chain-event wake")
 	}
 	switch w.Kind {
 	case WakeChainEvent:
@@ -321,11 +328,12 @@ func wakeSubscriptionKey(execID string) []byte {
 // proto oneofs / well-known types (structpb.Value in contract_abi) round-trip
 // faithfully — plain encoding/json cannot serialize those.
 type persistedWake struct {
-	Kind       WakeKind            `json:"kind"`
-	TaskID     string              `json:"taskId"`
-	ChainEvent json.RawMessage     `json:"chainEvent,omitempty"`
-	External   *ExternalSignalSpec `json:"external,omitempty"`
-	TimeoutAt  int64               `json:"timeoutAt"`
+	Kind         WakeKind            `json:"kind"`
+	TaskID       string              `json:"taskId"`
+	ChainEvent   json.RawMessage     `json:"chainEvent,omitempty"`
+	MatchedEvent json.RawMessage     `json:"matchedEvent,omitempty"`
+	External     *ExternalSignalSpec `json:"external,omitempty"`
+	TimeoutAt    int64               `json:"timeoutAt"`
 }
 
 func marshalWake(sub *WakeSubscription) ([]byte, error) {
@@ -336,6 +344,13 @@ func marshalWake(sub *WakeSubscription) ([]byte, error) {
 			return nil, fmt.Errorf("marshal wake chain event: %w", err)
 		}
 		rec.ChainEvent = b
+	}
+	if sub.MatchedEvent != nil {
+		b, err := protojson.Marshal(sub.MatchedEvent)
+		if err != nil {
+			return nil, err
+		}
+		rec.MatchedEvent = b
 	}
 	return json.Marshal(rec)
 }
@@ -352,6 +367,12 @@ func unmarshalWake(b []byte) (*WakeSubscription, error) {
 			return nil, fmt.Errorf("unmarshal wake chain event: %w", err)
 		}
 		sub.ChainEvent = cfg
+	}
+	if len(rec.MatchedEvent) > 0 {
+		sub.MatchedEvent = &avsproto.EventTrigger_Output{}
+		if err := protojson.Unmarshal(rec.MatchedEvent, sub.MatchedEvent); err != nil {
+			return nil, err
+		}
 	}
 	return sub, nil
 }

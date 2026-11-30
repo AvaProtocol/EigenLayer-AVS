@@ -168,12 +168,15 @@ func (n *Engine) checkBudgetSessionFlights(ctx context.Context, p *BudgetPolicyP
 	}
 	return nil
 }
+
+var errWorkflowDisabled = status.Error(codes.FailedPrecondition, "workflow is disabled")
+
 func (n *Engine) budgetWorkflowLease(ctx context.Context, task *model.Workflow) (func(), error) {
 	if task == nil || task.Task == nil {
 		return func() {}, nil
 	}
 	if task.Status == avsproto.TaskStatus_Disabled {
-		return nil, status.Error(codes.FailedPrecondition, "workflow is disabled")
+		return nil, errWorkflowDisabled
 	}
 	settings := task.InputVariables["settings"].GetStructValue()
 	runner := task.SmartWalletAddress
@@ -226,7 +229,7 @@ func (n *Engine) budgetWorkflowLease(ctx context.Context, task *model.Workflow) 
 		}
 		if disabled {
 			unlock()
-			return nil, status.Error(codes.FailedPrecondition, "workflow is disabled")
+			return nil, errWorkflowDisabled
 		}
 	}
 	return unlock, nil

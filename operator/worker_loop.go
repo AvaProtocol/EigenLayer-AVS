@@ -754,7 +754,7 @@ func (o *Operator) runWorkLoop(ctx context.Context) error {
 						"log_index", triggerItem.Marker.LogIndex,
 						"tx_hash", triggerItem.Marker.TxHash,
 						"aggregator_address", o.config.AggregatorServerIpPortAddress,
-						"solution", "Check aggregator connectivity - task will be retried",
+						"solution", "Check aggregator connectivity and the execution history for this event",
 						"next_log_in", "3 minutes if error persists",
 						"raw_error", fmt.Sprintf("%v", err))
 				}

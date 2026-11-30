@@ -251,12 +251,8 @@ type Engine struct {
 	lock             *sync.Mutex
 	trackSyncedTasks map[string]*operatorState
 
-	// orphanScanCtx / orphanScanCancel govern the periodic orphan-task
-	// scan started in MustStart (gateway mode only). Cancelling lets
-	// Stop() exit the loop immediately instead of waiting up to 5
-	// minutes for the next tick.
-	orphanScanCtx    context.Context
-	orphanScanCancel context.CancelFunc
+	maintenanceCancel context.CancelFunc
+	maintenanceDone   chan struct{}
 
 	// executionRetentionCancel stops the execution-history sweep started in
 	// MustStart (execution_retention.go); executionRetentionDone closes once
@@ -764,16 +760,17 @@ func (n *Engine) Stop() {
 		cancel()
 	}
 
-	// Stop the orphan-scan loop promptly (gateway mode only — nil
-	// cancel is a no-op).
-	if n.orphanScanCancel != nil {
-		n.orphanScanCancel()
+	if n.maintenanceCancel != nil {
+		n.maintenanceCancel()
 	}
 	if n.executionRetentionCancel != nil {
 		n.executionRetentionCancel()
 	}
 	// The aggregator closes the DB right after Stop returns. A sweep stops at
 	// its next key or batch, or after the value-log GC round in progress.
+	if n.maintenanceDone != nil {
+		<-n.maintenanceDone
+	}
 	if n.executionRetentionDone != nil {
 		<-n.executionRetentionDone
 	}
@@ -1069,19 +1066,11 @@ func (n *Engine) MustStart() error {
 	// Start the batch notification processor
 	go n.processBatchedNotifications()
 
-	// Periodic orphan scan: degradation (operator drops chain mid-run)
-	// is the common failure mode, so create-time validation isn't
-	// sufficient on its own. Gateway mode only — single-chain
-	// deployments would log noise during operator-cold-start.
-	//
-	// orphanScanCtx is derived from a fresh background context (we
-	// don't have a parent ctx in MustStart) and cancelled from
-	// Stop() so the loop exits within milliseconds of shutdown
-	// instead of waiting up to 5 minutes for the next tick.
-	if n.config != nil && n.config.IsGateway {
-		n.orphanScanCtx, n.orphanScanCancel = context.WithCancel(context.Background())
-		go n.runOrphanScanLoop(n.orphanScanCtx)
-	}
+	// Every engine that accepts chain-event wakes must also retry their delivery.
+	ctx, cancel := context.WithCancel(context.Background())
+	n.maintenanceCancel = cancel
+	n.maintenanceDone = make(chan struct{})
+	go n.runMaintenanceLoop(ctx, n.maintenanceDone)
 
 	// Execution history has no TTL; this keeps the newest
 	// MaxExecutionHistoryPerTask records of each task. Every mode, since every
@@ -1094,16 +1083,8 @@ func (n *Engine) MustStart() error {
 	return nil
 }
 
-// runOrphanScanLoop periodically scans persisted tasks against the
-// connected-operator capability set, logging tasks whose chain has no
-// coverage. 5-minute interval is generous — coverage gaps tend to
-// persist (operator down) or self-heal quickly (subscription
-// reconnect), so polling too aggressively just spams logs.
-//
-// ctx cancellation exits the loop promptly; we don't poll n.shutdown
-// in between ticks because that would still leave a 5-minute
-// worst-case shutdown delay.
-func (n *Engine) runOrphanScanLoop(ctx context.Context) {
+func (n *Engine) runMaintenanceLoop(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -1111,8 +1092,10 @@ func (n *Engine) runOrphanScanLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			n.scanOrphanedTasks()
-			n.sweepExpiredWaits()
+			if n.config != nil && n.config.IsGateway {
+				n.scanOrphanedTasks()
+			}
+			n.sweepWaits(ctx)
 		}
 	}
 }
@@ -3088,20 +3071,25 @@ func (n *Engine) ListWorkflowsByUser(user *model.User, payload *avsproto.ListTas
 }
 
 func (n *Engine) GetWorkflowByID(taskID string) (*model.Workflow, error) {
+	readFailed := false
 	for statusInt := range avsproto.TaskStatus_name {
-		if rawTaskData, err := n.db.GetKey(n.findTaskKey(taskID, avsproto.TaskStatus(statusInt))); err == nil {
-			task := model.NewWorkflow()
-			err = task.FromStorageData(rawTaskData)
-
-			if err == nil {
-				return task, nil
+		raw, err := n.db.GetKey(n.findTaskKey(taskID, avsproto.TaskStatus(statusInt)))
+		if err != nil {
+			if !errors.Is(err, badger.ErrKeyNotFound) {
+				readFailed = true
 			}
-
-			return nil, status.Errorf(codes.Code(avsproto.ErrorCode_TASK_DATA_CORRUPTED), TaskStorageCorruptedError)
+			continue
 		}
+		task := model.NewWorkflow()
+		if err := task.FromStorageData(raw); err != nil {
+			return nil, status.Error(codes.Code(avsproto.ErrorCode_TASK_DATA_CORRUPTED), TaskStorageCorruptedError)
+		}
+		return task, nil
 	}
-
-	return nil, status.Errorf(codes.NotFound, TaskNotFoundError)
+	if readFailed {
+		return nil, status.Error(codes.Unavailable, StorageUnavailableError)
+	}
+	return nil, status.Error(codes.NotFound, TaskNotFoundError)
 }
 
 func (n *Engine) GetWorkflow(user *model.User, taskID string) (*model.Workflow, error) {
