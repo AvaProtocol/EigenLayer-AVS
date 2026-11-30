@@ -350,6 +350,7 @@ const (
 
 // Defines values for ValueFeeClassificationMethod.
 const (
+	Llm       ValueFeeClassificationMethod = "llm"
 	RuleBased ValueFeeClassificationMethod = "ruleBased"
 )
 
@@ -2891,11 +2892,13 @@ type UserOpStatusResponseExecutionStatus string
 
 // ValueFee defines model for ValueFee.
 type ValueFee struct {
-	ChargeAmount         *Fee                          `json:"chargeAmount,omitempty"`
+	ChargeAmount *Fee `json:"chargeAmount,omitempty"`
+
+	// ClassificationMethod The gateway emits ruleBased. The llm member is retained for compatibility with existing SDKs.
 	ClassificationMethod *ValueFeeClassificationMethod `json:"classificationMethod,omitempty"`
 	Confidence           *float32                      `json:"confidence,omitempty"`
 
-	// Enabled Whether value-fee billing applies to the workflow.
+	// Enabled Whether value-fee billing applies. Stored V1 fee results omit this field and their reported percentage accrued no charge.
 	Enabled *bool `json:"enabled,omitempty"`
 	Fee     Fee   `json:"fee"`
 
@@ -2910,7 +2913,7 @@ type ValueFee struct {
 	ValueBase *string `json:"valueBase,omitempty"`
 }
 
-// ValueFeeClassificationMethod defines model for ValueFee.ClassificationMethod.
+// ValueFeeClassificationMethod The gateway emits ruleBased. The llm member is retained for compatibility with existing SDKs.
 type ValueFeeClassificationMethod string
 
 // Wallet defines model for Wallet.

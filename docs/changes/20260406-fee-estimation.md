@@ -14,26 +14,15 @@ Every fee field uses the `Fee{amount, unit}` structure — self-describing, no i
 
 ## Value-Capture Tiers
 
-Tiers are pure pricing groups — meaning comes from classification logic, not the label.
+The gateway assigns tier 1 when a workflow contains an ETH transfer or contract write, including inside a loop. The matched rule is `default_on_chain_execution`. Other workflows get an unspecified tier and the rule `no_on_chain_execution`. A future override must match a fixed protocol and method or Skill template.
 
-### Decision rule
+The configured schedule for future billing defaults to 0.03%, 0.09% and 0.18% for tiers 1, 2 and 3 respectively. For display, read the effective percentage from `valueFee.fee` and the monetary cost from `valueFee.chargeAmount`. With billing disabled, these are 0% and 0 wei for every tier.
 
-> If this workflow **fails or is delayed**, does the user **lose money immediately**?
->
-> **YES** → Tier 3 &nbsp;|&nbsp; **NO, but improves outcome** → Tier 2 &nbsp;|&nbsp; **Simple execution** → Tier 1
+### Reading executions across versions
 
-### Tier definitions
-
-| Tier | Default % | Classification criteria | Examples |
-|------|-----------|----------------------|----------|
-| Tier 1 | 0.03% | Simple execution — user could do manually | ETH transfers, simple swaps |
-| Tier 2 | 0.09% | Optimization/convenience — delay doesn't cause major loss | Rebalancing, DCA, scheduled swaps |
-| Tier 3 | 0.18% | Risk/urgency — must execute or user loses money | Liquidation prevention, auto-repay, stop-loss |
-
-### Rule-based classification
-
-- **V1 (current):** Rule-based. All workflows with on-chain nodes default to Tier 1.
-- A future tier override must match a fixed protocol and method or Skill template. Unmatched on-chain calls use the default tier. The response identifies the matched rule.
+- A missing `valueFee` means no fee result is available, as on a pending execution.
+- A stored V1 execution with a `valueFee` but no `enabled` field carries an informational percentage. Those runs accrued zero value fee, including records that show 0.03%.
+- New estimates and completed runs explicitly return `enabled: false` while billing is disabled. The REST schema retains the legacy `llm` enum member for SDK compatibility. The gateway emits `ruleBased`.
 
 ## What has no fee
 
@@ -62,7 +51,7 @@ Smart wallet creation (if the user's wallet doesn't exist yet) is included as a 
 
 ## Configuration
 
-Fee rates are optional. Pointer-based YAML parsing: omitted fields use defaults, explicit `0.0` configures free tiers.
+Omitted fee rates use their defaults. Explicit zero values are preserved. The `tiers` settings are reserved for future billing.
 
 ```yaml
 fee_rates:

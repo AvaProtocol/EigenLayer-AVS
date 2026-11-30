@@ -56,13 +56,12 @@ type PriceService interface {
 }
 
 // FeeRates holds the fee configuration for the estimator.
-// Three components: execution_fee (flat) + COGS (per-node) + value_fee (workflow-level tier %).
 type FeeRates struct {
 	// Flat per-execution platform fee
 	ExecutionFeeUSD float64 // Default: $0.02
 
-	// Value-capture tier percentages (applied at workflow level, not per-node)
-	// Decision rule: failure → loss → Tier 3 | improves outcome → Tier 2 | simple → Tier 1
+	// Configured tier schedule for future value-fee billing. Estimates and
+	// executions currently report an effective rate of zero.
 	Tier1FeePercentage float64 // Default: 0.03%
 	Tier2FeePercentage float64 // Default: 0.09%
 	Tier3FeePercentage float64 // Default: 0.18%
@@ -531,24 +530,8 @@ func (fe *FeeEstimator) estimateLoopGas(ctx context.Context, node *avsproto.Task
 	}
 }
 
-// classifyWorkflowValue determines the value-capture tier for the entire workflow.
-// This is a single workflow-level classification, not per-node.
-//
-// Decision rule: "If this workflow fails or is delayed, does the user lose money immediately?"
-//   - YES → Tier 3
-//   - NO but improves outcome → Tier 2
-//   - Simple execution → Tier 1
-//
-// hasOnChainNodes reports whether the workflow definition contains any node
-// that performs on-chain execution. A Loop counts when its inner runner is
-// itself an on-chain node (ETHTransfer or ContractWrite). Used by both
-// classifyWorkflowValue (pre-flight EstimateFees) and buildValueFee
-// (post-execution simulate/run) so the two paths cannot drift.
-//
-// Note: this only inspects the immediate Loop runner, not nested Loops. The
-// current proto definition does not allow a Loop's runner to be another Loop,
-// so this is sufficient today. If nesting becomes possible in the future, this
-// function must recurse or it will silently under-charge nested-loop workflows.
+// hasOnChainNodes recognizes native sends and contract writes, including
+// those run by a loop. The workflow schema supports one level of loop runners.
 func hasOnChainNodes(nodes []*avsproto.TaskNode) bool {
 	for _, node := range nodes {
 		switch {
