@@ -131,10 +131,11 @@ func TestZeroTransferRequiresACapForANewToken(t *testing.T) {
 }
 
 func TestAllowanceResetOnOpenEndedSchedule(t *testing.T) {
-	token, payee := common.HexToAddress(skillWETH), common.HexToAddress("0x53")
+	budget, remainder := semanticsBudget()
+	token, payee := *budget.ERC20SpendCap.Token, common.HexToAddress("0x53")
 	policy := spPolicy("legacy", common.HexToAddress("0x52"), 1, model.SessionPolicyActive)
 	policy.AllowedActions = []model.AllowedAction{{Target: &token, Selectors: []string{selectorApprove}}}
-	policy.ERC20SpendCaps = []model.ERC20SpendCap{skillCap(skillWETH, "10")}
+	policy.ERC20SpendCaps = []model.ERC20SpendCap{skillCap(token.Hex(), "10")}
 	sched := SkillSchedule{Now: time.Now()}
 	zero := approveCalldataHex(payee, 0)
 	observedZero := &SessionGrantReport{SawWrite: true, Planned: []PlannedCall{{Target: token, Calldata: common.FromHex(zero)}}}
@@ -153,7 +154,7 @@ func TestAllowanceResetOnOpenEndedSchedule(t *testing.T) {
 		{"dynamic", "{{quote.data}}", AuthCapNeedsInput},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			node := perRunUnknownTransferNode("reset", skillWETH, payee, skillSepolia)
+			node := perRunUnknownTransferNode("reset", token.Hex(), payee, budget.ChainID)
 			call := node.GetContractWrite().Config.MethodCalls[0]
 			call.MethodName, call.MethodParams = "approve", []string{payee.Hex(), tc.amount}
 			if tc.name == "zero calldata" {
@@ -161,12 +162,20 @@ func TestAllowanceResetOnOpenEndedSchedule(t *testing.T) {
 			}
 			task := perRunTask(node)
 			task.MaxExecution = 0
-			need := DeriveWorkflowNeeds(task, nil, sched, skillSepolia)[skillSepolia]
+			need := DeriveWorkflowNeeds(task, nil, sched, budget.ChainID)[budget.ChainID]
 			for _, observed := range []*SessionGrantReport{nil, observedZero} {
 				auth := BuildAuthorization(policy, need, observed, sched)
 				require.Equal(t, tc.status, auth.Status)
 				require.Equal(t, tc.status == AuthCapNeedsInput, auth.Required.CapNeedsInput)
 				require.True(t, BuildAuthorization(nil, need, observed, sched).Required.CapNeedsInput)
+				if tc.status == AuthCovered {
+					verdict := BuildBudgetAuthorization(BudgetAuthorizationInput{
+						Policy: budget, Remainder: remainder, Schedule: sched, Report: observed,
+						Need: budgetNeedForTask(task, nil, budget.ChainID, sched.Now),
+					})
+					require.Equal(t, AuthCovered, verdict.Status)
+					require.False(t, verdict.Required.CapNeedsInput)
+				}
 			}
 			// A positive observed amount must still be sized across all runs.
 			require.Equal(t, AuthCapNeedsInput, BuildAuthorization(policy, need, observedPositive, sched).Status)
