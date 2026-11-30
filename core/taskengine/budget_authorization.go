@@ -106,6 +106,9 @@ func BuildBudgetAuthorization(in BudgetAuthorizationInput) *SessionAuthorization
 		}
 	}
 	for token := range missingTokens {
+		if transferApproveOnly(token, filled.Actions) && capAmount(filled, token) == nil {
+			filled.CapNeedsInput = true
+		}
 		out.MissingTokens = append(out.MissingTokens, token)
 	}
 	sort.Slice(out.MissingTokens, func(i, j int) bool { return out.MissingTokens[i].Hex() < out.MissingTokens[j].Hex() })

@@ -1161,6 +1161,14 @@ func BuildAuthorization(policy *model.SessionPolicy, need *WorkflowNeed, report 
 	if filled == nil {
 		filled = &WorkflowNeed{HasFundMove: true}
 	}
+	// Preparation requires a positive cap for every new transfer/approve-only
+	// target, even when its only call is an allowance reset worth zero.
+	for _, token := range uncappedSpendTokens(filled) {
+		if policy != nil && (!transferApproveOnly(token, policy.AllowedActions) || tokenCapAmount(policyCaps(policy), token) != nil) {
+			continue
+		}
+		filled.CapNeedsInput = true
+	}
 	if priceErr := priceDraftNativeGas(filled, policy); priceErr != nil {
 		auth := &SessionAuthorization{Status: AuthCapTooLow, Detail: priceErr.Error(), Required: filled}
 		if policy != nil {
@@ -2425,7 +2433,7 @@ func fillObserved(need *WorkflowNeed, saw bool, planned []PlannedCall, tokenSpen
 	}
 	runs, known := remainingRuns(sched, sched.Crons)
 	if !known || runs <= 0 {
-		markUncappedSpend(&filled)
+		filled.CapNeedsInput = filled.CapNeedsInput || len(uncappedSpendTokens(&filled)) > 0
 		return &filled
 	}
 	for token, perRun := range tokenSpend {
@@ -2490,25 +2498,24 @@ func observedSpendSelector(call PlannedCall) (string, bool) {
 	return "", false
 }
 
-// markUncappedSpend keeps a transfer or approve that has no number from
-// looking like a finished grant.
-func markUncappedSpend(need *WorkflowNeed) {
-	if need == nil || need.CapNeedsInput {
-		return
-	}
+// uncappedSpendTokens are the targets for which preparation will need an
+// owner-supplied cap. A zero-amount approval still authorizes the selector.
+func uncappedSpendTokens(need *WorkflowNeed) []common.Address {
+	var tokens []common.Address
 	for _, action := range need.Actions {
-		if action.Target == nil || !transferApproveOnly(*action.Target, need.Actions) {
-			continue
-		}
-		if capAmount(need, *action.Target) == nil {
-			need.CapNeedsInput = true
-			return
+		if action.Target != nil && transferApproveOnly(*action.Target, need.Actions) && capAmount(need, *action.Target) == nil {
+			tokens = append(tokens, *action.Target)
 		}
 	}
+	return tokens
 }
 
 func capAmount(need *WorkflowNeed, token common.Address) *big.Int {
-	for _, cap := range need.Caps {
+	return tokenCapAmount(need.Caps, token)
+}
+
+func tokenCapAmount(caps []model.ERC20SpendCap, token common.Address) *big.Int {
+	for _, cap := range caps {
 		if cap.Token != nil && *cap.Token == token {
 			amt, err := parseCapAmount(cap.Amount)
 			if err != nil {
@@ -3125,6 +3132,11 @@ func completePerRun(filled, static *WorkflowNeed, sends []runSend) {
 		if amount.Sign() > 0 {
 			addCap(filled, asset.token, amount)
 		}
+	}
+	// A run can observe zero exactly, but a new grant or budget cannot use
+	// that as the cap for an otherwise unmetered approval.
+	for _, token := range uncappedSpendTokens(filled) {
+		unsized[token] = true
 	}
 	var tokens []common.Address
 	for token := range unsized {
