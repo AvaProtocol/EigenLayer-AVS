@@ -2844,6 +2844,10 @@ func taskDropped(id string, drop []string) bool {
 // enabledTasksForRunner lists this owner and runner's task-index keys.
 // It does not scan the whole database.
 func (n *Engine) enabledTasksForRunner(owner, wallet common.Address) ([]*model.Workflow, error) {
+	return n.enabledTasksForRunnerMatching(owner, wallet, nil)
+}
+
+func (n *Engine) enabledTasksForRunnerMatching(owner, wallet common.Address, include func(string) bool) ([]*model.Workflow, error) {
 	if n == nil || n.db == nil {
 		return nil, fmt.Errorf("storage unavailable")
 	}
@@ -2860,6 +2864,9 @@ func (n *Engine) enabledTasksForRunner(owner, wallet common.Address) ([]*model.W
 		parsed, perr := ParseUserTaskKey([]byte(key))
 		if perr != nil && !errors.Is(perr, ErrLegacyKey) {
 			return nil, fmt.Errorf("task index %s: %w", key, perr)
+		}
+		if include != nil && !include(parsed.TaskID) {
+			continue
 		}
 		statusValue, err := n.db.GetKey([]byte(key))
 		if err != nil {

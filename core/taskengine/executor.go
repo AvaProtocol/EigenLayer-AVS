@@ -794,8 +794,6 @@ func (x *WorkflowExecutor) runTaskWithBudgetLease(ctx context.Context, task *mod
 
 	// batch update storage for task + execution log
 	updates := map[string][]byte{}
-	updates[string(WorkflowStorageKey(task.Id, task.Status))], err = task.ToJSON()
-	updates[string(TaskUserKey(task))] = []byte(fmt.Sprintf("%d", task.Status))
 
 	// update execution log
 	var executionByte []byte
@@ -822,16 +820,8 @@ func (x *WorkflowExecutor) runTaskWithBudgetLease(ctx context.Context, task *mod
 		}
 	}
 
-	if err = x.db.BatchWrite(updates); err != nil {
-		// TODO Monitor to see how often this happen
-		x.logger.Errorf("error updating task status. %w", err, "task_id", task.Id)
-	}
-
-	// whenever a task change its status, we moved it, therefore we will need to clean up the old storage
-	if task.Status != initialTaskStatus {
-		if err = x.db.Delete(WorkflowStorageKey(task.Id, initialTaskStatus)); err != nil {
-			x.logger.Errorf("error updating task status. %w", err, "task_id", task.Id)
-		}
+	if err = x.persistWorkflowRun(task, initialTaskStatus, updates); err != nil {
+		x.logger.Error("error persisting task execution", "error", err, "task_id", task.Id)
 	}
 
 	// Always return the execution result (whether successful or failed)
@@ -915,23 +905,8 @@ func (x *WorkflowExecutor) checkpointSuspendedExecution(task *model.Workflow, ex
 	if task.ExpiredAt > 0 && time.Now().UnixMilli() >= task.ExpiredAt {
 		task.SetCompleted(avsproto.TaskCompletionReason_TASK_COMPLETION_REASON_EXPIRED)
 	}
-	taskJSON, err := task.ToJSON()
-	if err != nil {
-		return nil, fmt.Errorf("marshal suspended task: %w", err)
-	}
-	batch[string(WorkflowStorageKey(task.Id, task.Status))] = taskJSON
-	batch[string(TaskUserKey(task))] = []byte(fmt.Sprintf("%d", task.Status))
-
-	if err := x.db.BatchWrite(batch); err != nil {
-		// The batch always holds the execution + task, and the wake when present.
+	if err := x.persistWorkflowRun(task, initialTaskStatus, batch); err != nil {
 		return nil, fmt.Errorf("persist suspended execution state: %w", err)
-	}
-	// If MaxExecution/expiry flipped the task to a terminal status, drop the stale
-	// status-keyed record (mirrors RunTask's normal finalize).
-	if task.Status != initialTaskStatus {
-		if err := x.db.Delete(WorkflowStorageKey(task.Id, initialTaskStatus)); err != nil && x.logger != nil {
-			x.logger.Warn("failed to delete stale task status key after suspend", "task_id", task.Id, "error", err)
-		}
 	}
 
 	if x.logger != nil {
@@ -999,6 +974,16 @@ func (x *WorkflowExecutor) Advance(task *model.Workflow, executionID string, sig
 		_ = deleteCheckpoint(x.db, executionID)
 		_ = deleteWakeSubscription(x.db, executionID)
 		return execution, nil
+	}
+
+	// A run suspended before the budget changed may now belong to a
+	// paused workflow. Check admission before consuming its wake.
+	if x.engine != nil {
+		release, err := x.engine.budgetWorkflowLease(context.Background(), task)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	}
 
 	// Rebuild the VM, mirroring RunTask's swConfig resolution so the resumed leg uses
@@ -1472,14 +1457,6 @@ func (x *WorkflowExecutor) persistFailedExecution(task *model.Workflow, executio
 	// Prepare batch update for task + execution log
 	updates := map[string][]byte{}
 
-	// Update task data
-	if taskJSON, err := task.ToJSON(); err == nil {
-		updates[string(WorkflowStorageKey(task.Id, task.Status))] = taskJSON
-		updates[string(TaskUserKey(task))] = []byte(fmt.Sprintf("%d", task.Status))
-	} else {
-		x.logger.Error("Failed to serialize task for persistence", "task_id", task.Id, "error", err)
-	}
-
 	// Update execution log
 	mo := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}
 	if executionByte, mErr := mo.Marshal(execution); mErr == nil {
@@ -1490,17 +1467,41 @@ func (x *WorkflowExecutor) persistFailedExecution(task *model.Workflow, executio
 		x.logger.Error("Executor: failed to serialize execution for persistence", "task_id", task.Id, "execution_id", execution.Id, "error", mErr)
 	}
 
-	// Persist to database
-	if err := x.db.BatchWrite(updates); err != nil {
+	if err := x.persistWorkflowRun(task, initialTaskStatus, updates); err != nil {
 		x.logger.Error("error persisting failed execution", "task_id", task.Id, "execution_id", execution.Id, "error", err)
 	}
+}
 
-	// Clean up old task status if it changed
-	if task.Status != initialTaskStatus {
-		if err := x.db.Delete(WorkflowStorageKey(task.Id, initialTaskStatus)); err != nil {
-			x.logger.Error("error cleaning up old task status", "task_id", task.Id, "error", err)
+// An earlier run can finish after its workflow was paused, for example a
+// read-only run with no budget lease. Save its history and counters without
+// moving the workflow back to enabled. Independent runs can persist together.
+func (x *WorkflowExecutor) persistWorkflowRun(task *model.Workflow, previous avsproto.TaskStatus, updates map[string][]byte) error {
+	if x.engine != nil {
+		x.engine.workflowStatusMu.RLock()
+		defer x.engine.workflowStatusMu.RUnlock()
+		if previous == avsproto.TaskStatus_Enabled && task.Status != avsproto.TaskStatus_Disabled {
+			disabled, err := x.db.Exist(WorkflowStorageKey(task.Id, avsproto.TaskStatus_Disabled))
+			if err != nil {
+				return err
+			}
+			if disabled {
+				task.SetDisabled()
+			}
 		}
 	}
+	raw, err := task.ToJSON()
+	if err != nil {
+		return err
+	}
+	updates[string(WorkflowStorageKey(task.Id, task.Status))] = raw
+	updates[string(TaskUserKey(task))] = []byte(fmt.Sprintf("%d", task.Status))
+	if err := x.db.BatchWrite(updates); err != nil {
+		return err
+	}
+	if task.Status != previous {
+		return x.db.Delete(WorkflowStorageKey(task.Id, previous))
+	}
+	return nil
 }
 
 // reportTaskAutoDisabled fires exactly one Sentry event when a task is

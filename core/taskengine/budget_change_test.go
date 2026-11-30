@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/core/chainio/aa"
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/userop"
+	avsproto "github.com/AvaProtocol/EigenLayer-AVS/protobuf"
 	"github.com/AvaProtocol/EigenLayer-AVS/storage"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts"
@@ -601,6 +604,121 @@ func TestBudgetMigrationRechecksSpendAndSupersedesOnlyAtActivation(t *testing.T)
 			usable, err = ActiveSessionPolicyForWallet(f.n.db, testPolicyChain, f.user.Address, f.in.Wallet)
 			require.NoError(t, err)
 			require.Equal(t, p.Policy.ID, usable.ID)
+		})
+	}
+}
+
+func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
+	for _, outcome := range []string{"active", "reverted", "cancelled"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := context.Background()
+			f := newBudgetPrepareFixture(t)
+			wallet, owner := f.in.Wallet, f.user.Address
+			seed := func(owner, wallet common.Address) *model.Workflow {
+				task := manualCustomCodeTask(owner.Hex(), wallet.Hex(), model.GenerateID())
+				seedEnabledSkillTask(t, f.n.db, owner, wallet, task.Task)
+				return task
+			}
+			dropped := seed(owner, wallet)
+			// The queued task was read as enabled before the receipt arrived.
+			dropped.Nodes = append(dropped.Nodes, &avsproto.TaskNode{
+				Id: "send", Name: "send", Type: avsproto.NodeType_NODE_TYPE_ETH_TRANSFER,
+				TaskType: &avsproto.TaskNode_EthTransfer{EthTransfer: &avsproto.ETHTransferNode{
+					Config: &avsproto.ETHTransferNode_Config{ChainId: testPolicyChain},
+				}},
+			})
+			seedEnabledSkillTask(t, f.n.db, owner, wallet, dropped.Task)
+			kept := seed(owner, wallet)
+			otherOwner := seed(common.HexToAddress("0x01"), wallet)
+			otherWallet := seed(owner, common.HexToAddress("0x02"))
+			deleted := seed(owner, wallet)
+			f.in.DropTaskIDs = []string{strings.ToUpper(dropped.Id), deleted.Id, otherWallet.Id, otherOwner.Id}
+			p := f.prepare(t)
+			require.ElementsMatch(t, []string{deleted.Id, dropped.Id}, p.Intent.DropTaskIDs)
+			f.n.config.WalletBudgetSigningEnabled = true
+			backend := &budgetChangeFake{}
+			f.n.budgetChangeBackend = backend
+			submit := func(p *BudgetPolicyPreparation) {
+				sig, err := crypto.Sign(accounts.TextHash(p.UserOpHash.Bytes()), f.ownerKey)
+				require.NoError(t, err)
+				_, err = f.n.SubmitBudgetPolicyPreparation(ctx, f.user, wallet, testPolicyChain, p.ID, sig)
+				require.NoError(t, err)
+			}
+			assertStatus := func(task *model.Workflow, want avsproto.TaskStatus) {
+				t.Helper()
+				row, err := f.n.GetWorkflowByID(task.Id)
+				require.NoError(t, err)
+				require.Equal(t, want, row.Status)
+				index, err := f.n.db.GetKey(TaskUserKey(task))
+				require.NoError(t, err)
+				require.Equal(t, strconv.Itoa(int(want)), string(index))
+			}
+			submit(p)
+			assertStatus(dropped, avsproto.TaskStatus_Enabled)
+			deleteEnabledSkillTask(t, f.n.db, deleted.Task)
+			f.n.tasks[dropped.Id] = dropped
+			f.n.trackSyncedTasks["operator"] = &operatorState{TaskID: map[string]bool{dropped.Id: true}}
+			if outcome == "cancelled" {
+				f.n.ownerExecutionBackend = f.backend
+				cancel, err := f.n.PrepareBudgetCancel(ctx, f.user, wallet, testPolicyChain, p.ID)
+				require.NoError(t, err)
+				submit(cancel)
+				backend.observation = budgetMined(cancel, true)
+			} else {
+				backend.observation = budgetMined(p, outcome == "active")
+			}
+			if outcome == "active" {
+				// Pending reviews from older gateways stored unfiltered IDs.
+				stored, err := f.n.loadBudgetChange(f.user, wallet, testPolicyChain, p.ID)
+				require.NoError(t, err)
+				stored.Intent.DropTaskIDs = f.in.DropTaskIDs
+				require.NoError(t, f.n.saveBudgetTransition(stored, nil))
+				f.n.db = &budgetWriteFailure{Storage: f.n.db, failAt: 1}
+				require.ErrorContains(t, f.n.ReconcileBudgetChanges(ctx, testPolicyChain, owner, wallet), "commit failure")
+				require.Error(t, budgetHoldPresent(f.n.db, testPolicyChain, owner, wallet))
+				assertStatus(dropped, avsproto.TaskStatus_Enabled)
+				require.Contains(t, f.n.tasks, dropped.Id)
+				require.Empty(t, f.n.pendingNotifications["operator"])
+				// A stale queued task can itself discover that the budget went in.
+				executor := &WorkflowExecutor{engine: f.n, db: f.n.db}
+				_, err = executor.RunTask(dropped, &QueueExecutionData{ExecutionID: model.GenerateID()})
+				require.ErrorContains(t, err, "workflow is disabled")
+				_, err = f.n.TriggerWorkflow(f.user, &avsproto.TriggerTaskReq{TaskId: dropped.Id})
+				require.ErrorContains(t, err, "workflow is disabled")
+				// A waiting workflow must also check admission before rebuilding its VM.
+				waitID := model.GenerateID()
+				require.NoError(t, f.n.db.Set(TaskExecutionKey(dropped, waitID), []byte(`{"status":"EXECUTION_STATUS_WAITING"}`)))
+				_, err = executor.Advance(dropped, waitID, nil)
+				require.ErrorContains(t, err, "workflow is disabled")
+				// A run already finishing off-chain can still save its history.
+				history := TaskExecutionKey(dropped, model.GenerateID())
+				dropped.ExecutionCount++
+				require.NoError(t, executor.persistWorkflowRun(dropped, avsproto.TaskStatus_Enabled, map[string][]byte{string(history): []byte("finished")}))
+				value, err := f.n.db.GetKey(history)
+				require.NoError(t, err)
+				require.Equal(t, "finished", string(value))
+			}
+			require.NoError(t, f.n.ReconcileBudgetChanges(ctx, testPolicyChain, owner, wallet))
+			require.NoError(t, f.n.ReconcileBudgetChanges(ctx, testPolicyChain, owner, wallet))
+			require.NoError(t, budgetHoldPresent(f.n.db, testPolicyChain, owner, wallet))
+			if outcome == "active" {
+				assertStatus(dropped, avsproto.TaskStatus_Disabled)
+				enabled, err := f.n.db.Exist(WorkflowStorageKey(dropped.Id, avsproto.TaskStatus_Enabled))
+				require.NoError(t, err)
+				require.False(t, enabled)
+				require.NotContains(t, f.n.tasks, dropped.Id)
+				require.Len(t, f.n.pendingNotifications["operator"], 1)
+				require.Equal(t, avsproto.MessageOp_DisableTask, f.n.pendingNotifications["operator"][0].Operation)
+			} else {
+				assertStatus(dropped, avsproto.TaskStatus_Enabled)
+				require.Contains(t, f.n.tasks, dropped.Id)
+				require.Empty(t, f.n.pendingNotifications["operator"])
+			}
+			for _, unchanged := range []*model.Workflow{kept, otherOwner, otherWallet} {
+				assertStatus(unchanged, avsproto.TaskStatus_Enabled)
+			}
+			_, err := f.n.GetWorkflowByID(deleted.Id)
+			require.Error(t, err)
 		})
 	}
 }

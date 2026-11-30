@@ -246,6 +246,7 @@ type Engine struct {
 	// Never acquire an outer lock while holding an inner lock.
 	// lock is a leaf lock: critical sections must only do map reads/writes,
 	// never call functions that acquire streamsMutex or assignmentMutex.
+	workflowStatusMu sync.RWMutex // Serializes workflow status moves and deletion with budget activation.
 	tasks            map[string]*model.Workflow
 	lock             *sync.Mutex
 	trackSyncedTasks map[string]*operatorState
@@ -4469,6 +4470,9 @@ func (n *Engine) GetExecutionCount(user *model.User, payload *avsproto.GetExecut
 func (n *Engine) DeleteWorkflowByUser(user *model.User, taskID string) (*avsproto.DeleteTaskResp, error) {
 	n.logger.Info("🔄 Starting delete task operation", "task_id", taskID, "user", user.Address.String())
 
+	n.workflowStatusMu.Lock()
+	unlockStatus := sync.OnceFunc(n.workflowStatusMu.Unlock)
+	defer unlockStatus()
 	task, err := n.GetWorkflow(user, taskID)
 	if err != nil {
 		n.logger.Warn("❌ Task not found for deletion", "task_id", taskID, "error", err)
@@ -4517,6 +4521,8 @@ func (n *Engine) DeleteWorkflowByUser(user *model.User, taskID string) (*avsprot
 			Id:      taskID,
 		}, nil
 	}
+
+	unlockStatus()
 
 	// GC durable state of any suspended (WAITING) execution this task owned, so its
 	// checkpoint/wake — and any operator internal trigger — don't outlive the workflow.
@@ -4634,6 +4640,30 @@ func (n *Engine) SetWorkflowEnabledByUser(user *model.User, taskID string, enabl
 		task.SetDisabled()
 	}
 
+	// A budget activation takes the authority lock before the workflow status lock.
+	n.workflowStatusMu.Lock()
+	unlockStatus := sync.OnceFunc(n.workflowStatusMu.Unlock)
+	defer unlockStatus()
+	exists, readErr := n.db.Exist(WorkflowStorageKey(taskID, oldStatus))
+	if readErr != nil {
+		return nil, readErr
+	}
+	if !exists {
+		// Another request may have paused or deleted the workflow during
+		// the deploy check. Never recreate a stale status record.
+		current, err := n.GetWorkflow(user, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if current.Status != task.Status {
+			return nil, status.Error(codes.FailedPrecondition, "workflow status changed")
+		}
+		return &avsproto.SetTaskEnabledResp{
+			Success: true, Id: taskID, Status: strings.ToLower(current.Status.String()),
+			PreviousStatus: getTaskStatusString(oldStatus), UpdatedAt: time.Now().UnixMilli(),
+		}, nil
+	}
+
 	// Serialize and persist
 	taskJSON, err := task.ToJSON()
 	if err != nil {
@@ -4671,15 +4701,12 @@ func (n *Engine) SetWorkflowEnabledByUser(user *model.User, taskID string, enabl
 		n.lock.Lock()
 		n.tasks[task.Id] = task
 		n.lock.Unlock()
+		unlockStatus()
 		// Notify operators to start monitoring the task immediately
 		// instead of waiting for the next StreamCheckToOperator ticker cycle
 		n.sendMonitorTaskTriggerToOperators(task)
 	} else {
-		n.lock.Lock()
-		delete(n.tasks, task.Id)
-		n.lock.Unlock()
-		// Notify operators to remove checks immediately
-		n.notifyOperatorsTaskOperation(taskID, avsproto.MessageOp_DisableTask)
+		n.untrackDisabledWorkflow(taskID)
 	}
 
 	statusStr := "disabled"
@@ -4699,8 +4726,17 @@ func (n *Engine) SetWorkflowEnabledByUser(user *model.User, taskID string, enabl
 	}, nil
 }
 
+func (n *Engine) untrackDisabledWorkflow(id string) {
+	n.lock.Lock()
+	delete(n.tasks, id)
+	n.lock.Unlock()
+	n.notifyOperatorsTaskOperation(id, avsproto.MessageOp_DisableTask)
+}
+
 // DisableTask turns off a task without user authentication (for internal use like overload alerts)
 func (n *Engine) DisableWorkflow(taskID string) (bool, error) {
+	n.workflowStatusMu.Lock()
+	defer n.workflowStatusMu.Unlock()
 	n.lock.Lock()
 	task, exists := n.tasks[taskID]
 	n.lock.Unlock()
