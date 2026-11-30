@@ -660,7 +660,7 @@ func TestSpendCapRejectsAboveUint256(t *testing.T) {
 
 	report := &SessionGrantReport{}
 	report.noteNoGrant()
-	report.observeCalls([]PlannedCall{{
+	report.observeCalls("", []PlannedCall{{
 		Target:   common.HexToAddress(skillUSDC),
 		Calldata: common.FromHex(transferCalldata(router, maxUint256)),
 	}})
@@ -1086,7 +1086,7 @@ func TestReportModeRequiredIncludesObservedTransfer(t *testing.T) {
 	missed := &WorkflowNeed{HasFundMove: true, Name: "Weekly USDC Pay", ValidUntilMs: 1798324821519, CapNeedsInput: true}
 	report := &SessionGrantReport{}
 	report.noteNoGrant()
-	report.observeCalls([]PlannedCall{
+	report.observeCalls("", []PlannedCall{
 		{Target: usdc, Selector: selectorTransfer, Calldata: common.FromHex(transferCalldata(payee, big.NewInt(1_000_000)))},
 		{Target: router, Selector: "0x04e45aaf", Label: "exactInputSingle", Calldata: common.FromHex("0x04e45aaf")},
 	})
@@ -1372,7 +1372,7 @@ func TestBuildAuthorizationStatuses(t *testing.T) {
 	// A covered observed call does not clear the static miss. One iteration
 	// is not the whole loop.
 	report := &SessionGrantReport{}
-	report.observeCalls([]PlannedCall{{
+	report.observeCalls("", []PlannedCall{{
 		Target:   common.HexToAddress(skillUSDC),
 		Selector: selectorTransfer,
 		Calldata: common.FromHex(transferCalldata(common.HexToAddress("0x0000000000000000000000000000000000000001"), big.NewInt(1))),
@@ -1390,7 +1390,7 @@ func TestBuildAuthorizationStatuses(t *testing.T) {
 		Selector: selectorTransfer,
 		Calldata: common.FromHex(transferCalldata(common.HexToAddress("0x0000000000000000000000000000000000000001"), big.NewInt(1))),
 	}
-	missed.observeCalls([]PlannedCall{usdcCall})
+	missed.observeCalls("", []PlannedCall{usdcCall})
 	missed.noteGrantMiss("a planned call is outside the usable grant", []PlannedCall{usdcCall})
 	if got := BuildAuthorization(outside, unresolved, missed, SkillSchedule{}); got.Status != AuthNotCovered || got.Required == nil || !got.Required.Unresolved {
 		t.Fatalf("an uncovered observed call must stay not_covered and keep the unresolved target: %#v", got)
@@ -2082,7 +2082,7 @@ func TestPreflightReportModeRecordsMissWithoutFailingTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	planned := []PlannedCall{{Target: router, Selector: "0x04e45aaf", Label: "exactInputSingle"}}
-	newProc := func(report *SessionGrantReport) *ContractWriteProcessor {
+	newProc := func(report *simulationGrantReports) *ContractWriteProcessor {
 		return &ContractWriteProcessor{
 			CommonProcessor: &CommonProcessor{vm: &VM{
 				db: db, TaskOwner: owner, mu: new(sync.Mutex),
@@ -2096,11 +2096,12 @@ func TestPreflightReportModeRecordsMissWithoutFailingTheStep(t *testing.T) {
 	if msg := newProc(nil).preflightSessionGrantCoverage(planned); !strings.HasPrefix(msg, "SESSION_POLICY_TARGET_NOT_ALLOWED:") {
 		t.Fatalf("enforce mode must still fail the step, got %q", msg)
 	}
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	if msg := newProc(report).preflightSessionGrantCoverage(planned); msg != "" {
 		t.Fatalf("report mode must not fail the step, got %q", msg)
 	}
-	if !report.SawWrite || len(report.Missing) != 1 || report.Missing[0].Target != router {
-		t.Fatalf("report = saw %v missing %+v", report.SawWrite, report.Missing)
+	observed := report.on(skillSepolia)
+	if !observed.SawWrite || len(observed.Missing) != 1 || observed.Missing[0].Target != router {
+		t.Fatalf("report = saw %v missing %+v", observed.SawWrite, observed.Missing)
 	}
 }

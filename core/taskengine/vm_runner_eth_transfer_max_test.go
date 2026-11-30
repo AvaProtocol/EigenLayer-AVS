@@ -538,7 +538,7 @@ func TestETHTransferMaxSimulationWithAStoredGrant(t *testing.T) {
 				processor, node := newMaxTestProcessor(t, client, selfFundedMaxConfig(url))
 				processor.vm.WithDb(db).SetSimulation(true)
 				if report {
-					processor.vm.sessionGrantReport = &SessionGrantReport{}
+					processor.vm.sessionGrantReport = &simulationGrantReports{}
 				}
 
 				step, err := processor.Execute("send-eth", node)
@@ -566,7 +566,7 @@ func TestETHTransferMaxSimulationWithAStoredGrant(t *testing.T) {
 				}
 				require.Equal(t, big.NewInt(fee).String(), step.TotalGasCost)
 				if report {
-					_, _, _, _, nativeMiss, nativeDetail, _, nativeSpend, _ := processor.vm.sessionGrantReport.snapshot()
+					_, _, _, _, nativeMiss, nativeDetail, _, nativeSpend, _ := processor.vm.sessionGrantReport.on(maxTestChain).snapshot()
 					require.Equal(t, big.NewInt(tc.balance).String(), nativeSpend.String(), "Review still sizes from the whole balance")
 					require.Equal(t, tc.want.reportMiss, nativeMiss)
 					if tc.want.reportMiss {
