@@ -38,3 +38,9 @@ UserOperationRevertReason event from the resolved chain's EntryPoint is decoded.
 Skipped writes have metadata.skipped=true and no transaction or gas. Their
 output.data is an empty object, and node input/data variables exist for terminal
 reports. The failed prerequisite retains its receipt, hash and actual effects.
+
+A write loop whose inputVariable resolves to an empty array is not skipped: it
+submits nothing, so it runs with no iterations and succeeds, as it does after a
+successful prerequisite. A token-only Sweep's ETH loop is the common case; as a
+skipped write it read as a send that wasn't tried. A loop whose input doesn't
+resolve to an array is still skipped.

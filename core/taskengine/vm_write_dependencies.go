@@ -65,6 +65,22 @@ func (v *VM) failedWritePrerequisite(nodeID string) *avsproto.Execution_Step {
 	return nil
 }
 
+// loopHasNothingToSubmit reports a write loop whose list resolves to no items.
+// It submits nothing, so a failed earlier write has nothing to block: the loop
+// runs with no iterations and succeeds, as it does after a successful write.
+// Recorded as a skipped write, a token-only Sweep's ETH loop (an empty
+// `ethSends`) told the report a send wasn't tried after the token loop failed
+// (found live on Sepolia, 2026-11-25). A list that doesn't resolve to an array
+// keeps the skip: what it would have sent is unknown.
+func (v *VM) loopHasNothingToSubmit(node *avsproto.TaskNode) bool {
+	loop := node.GetLoop()
+	if loop == nil || loop.GetConfig() == nil {
+		return false
+	}
+	items, _, err := resolveLoopInputVariable(v, loop.GetConfig().GetInputVariable())
+	return err == nil && len(items) == 0
+}
+
 // unresolvedEarlierWrite returns a logged write on chain whose operation may
 // still be pending, after reconciling each such write once. A MAX transfer
 // reads the wallet's balance, and a pending operation has not paid its

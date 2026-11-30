@@ -1531,9 +1531,10 @@ func (v *VM) executeNode(node *avsproto.TaskNode) (*Step, error) {
 	}
 
 	// Keep off-chain processing and terminal reports running, but never submit
-	// a dependent transaction after a failed or unresolved upstream write.
+	// a dependent transaction after a failed or unresolved upstream write. A
+	// loop with nothing to iterate submits nothing, so it runs as usual.
 	if isWorkflowWrite(node) {
-		if prerequisite := v.reconciledWritePrerequisite(node.Id); prerequisite != nil {
+		if prerequisite := v.reconciledWritePrerequisite(node.Id); prerequisite != nil && !v.loopHasNothingToSubmit(node) {
 			v.recordSkippedWrite(node, prerequisite)
 			return nil, nil
 		}
