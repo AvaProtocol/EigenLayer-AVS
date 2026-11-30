@@ -57,6 +57,7 @@ type contextMemoryStepDigest struct {
 	Type             string                      `json:"type"`
 	Success          bool                        `json:"success"`
 	Error            string                      `json:"error,omitempty"`
+	ErrorCode        string                      `json:"errorCode,omitempty"`
 	Config           interface{}                 `json:"config,omitempty"`     // Full config (trigger or node) - unified field for all types
 	OutputData       interface{}                 `json:"outputData,omitempty"` // Full output (all 15 types)
 	Metadata         interface{}                 `json:"metadata,omitempty"`
@@ -203,6 +204,10 @@ func (c *ContextMemorySummarizer) buildRequest(vm *VM, currentStepName, status, 
 		}
 		if log.GetError() != "" {
 			step.Error = log.GetError()
+		}
+
+		if code := log.GetErrorCode(); code != avsproto.ErrorCode_ERROR_CODE_UNSPECIFIED {
+			step.ErrorCode = code.String()
 		}
 
 		// Extract Metadata
