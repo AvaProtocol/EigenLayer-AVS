@@ -1563,12 +1563,21 @@ components:
         classificationMethod:
           type: string
           enum: [ruleBased, llm]
+          description: The gateway emits ruleBased. The llm member is retained for compatibility with existing SDKs.
         confidence:
           type: number
           format: float
           minimum: 0
           maximum: 1
         reason: { type: string }
+        enabled:
+          type: boolean
+          description: Whether value-fee billing applies. Stored V1 fee results omit this field and their reported percentage accrued no charge.
+        chargeAmount:
+          $ref: '#/components/schemas/Fee'
+        matchedRule:
+          type: string
+          description: Stable identifier for the matching tier rule.
 
     FeeDiscount:
       type: object
@@ -1682,7 +1691,7 @@ components:
           description: Per-node actual costs (gas, external API).
         valueFee:
           $ref: '#/components/schemas/ValueFee'
-          description: Value-capture fee charged (post-paid).
+          description: Effective value fee and matched rule. Absent when a fee result is unavailable, including pending executions.
         summary: { $ref: '#/components/schemas/ExecutionSummary' }
         authorization:
           $ref: '#/components/schemas/SessionAuthorization'

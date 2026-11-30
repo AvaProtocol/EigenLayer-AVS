@@ -220,12 +220,12 @@ type ChainConfig struct {
 }
 
 // FeeRatesConfig defines the fee structure for workflow execution.
-// Three components: execution_fee (flat) + COGS (per-node) + value_fee (workflow-level tier %).
 type FeeRatesConfig struct {
 	// Flat per-execution platform fee (charged every run)
 	ExecutionFeeUSD float64 // Default: $0.02
 
-	// Value-capture tier percentages (% of tx value, workflow-level)
+	// Configured tier percentages for future value-fee billing. All runs
+	// currently have a zero effective value fee, regardless of these settings.
 	Tier1FeePercentage float64 // Default: 0.03%
 	Tier2FeePercentage float64 // Default: 0.09%
 	Tier3FeePercentage float64 // Default: 0.18%

@@ -3892,7 +3892,7 @@ func (n *Engine) SimulateWorkflowWithContext(ctx context.Context, user *model.Us
 		Index:        task.ExecutionCount,                    // Use current execution count for simulation (0-based)
 		ExecutionFee: buildExecutionFee(n.config.FeeRates),
 		Cogs:         buildCOGSFromSteps(vm.ExecutionLogs),
-		ValueFee:     buildValueFee(task.Nodes, n.config.FeeRates),
+		ValueFee:     buildValueFee(task.Nodes),
 	}
 
 	// Log execution status based on result type

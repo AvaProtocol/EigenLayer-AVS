@@ -748,21 +748,7 @@ func (x *WorkflowExecutor) runTaskWithBudgetLease(ctx context.Context, task *mod
 	attachRunSummary(execution)                               // Summary step, once the run has ended
 	execution.ExecutionFee = buildExecutionFee(x.engine.config.FeeRates)
 	execution.Cogs = buildCOGSFromSteps(vm.ExecutionLogs)
-	execution.ValueFee = buildValueFee(task.Nodes, x.engine.config.FeeRates)
-
-	// Value fee recording placeholder.
-	// V1: value fees are not recorded because actual transaction value (the base for
-	// percentage calculation) is not available from step/receipt data yet.
-	// V2 will extract on-chain transferred value from execution receipts and compute
-	// value_fee = tier_percentage × tx_value, then record via FeeLedger.RecordValueFee().
-	if x.feeLedger != nil && resultStatus == ExecutionSuccess && execution.ValueFee != nil &&
-		execution.ValueFee.Fee != nil && execution.ValueFee.Fee.Amount != "0" {
-		x.logger.Info("Value fee applicable but not recorded (V1: tx value extraction not implemented)",
-			"execution_id", execution.Id,
-			"task_id", task.Id,
-			"tier", execution.ValueFee.Tier.String(),
-			"tier_percentage", execution.ValueFee.Fee.Amount)
-	}
+	execution.ValueFee = buildValueFee(task.Nodes)
 
 	// Ensure no NaN/Inf sneak into protobuf Values (which reject them)
 	sanitizeExecutionForPersistence(execution)
