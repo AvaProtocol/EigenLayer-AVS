@@ -136,6 +136,13 @@ func TestAllowanceResetOnOpenEndedSchedule(t *testing.T) {
 	policy.AllowedActions = []model.AllowedAction{{Target: &token, Selectors: []string{selectorApprove}}}
 	policy.ERC20SpendCaps = []model.ERC20SpendCap{skillCap(skillWETH, "10")}
 	sched := SkillSchedule{Now: time.Now()}
+	zero := approveCalldataHex(payee, 0)
+	observedZero := &SessionGrantReport{SawWrite: true, Planned: []PlannedCall{{Target: token, Calldata: common.FromHex(zero)}}}
+	observedPositive := &SessionGrantReport{
+		SawWrite:   true,
+		Planned:    []PlannedCall{{Target: token, Calldata: common.FromHex(approveCalldataHex(payee, 1))}},
+		TokenSpend: map[common.Address]*big.Int{token: big.NewInt(1)},
+	}
 	for _, tc := range []struct {
 		name, amount string
 		status       string
@@ -149,25 +156,20 @@ func TestAllowanceResetOnOpenEndedSchedule(t *testing.T) {
 			node := perRunUnknownTransferNode("reset", skillWETH, payee, skillSepolia)
 			call := node.GetContractWrite().Config.MethodCalls[0]
 			call.MethodName, call.MethodParams = "approve", []string{payee.Hex(), tc.amount}
-			zero := approveCalldataHex(payee, 0)
 			if tc.name == "zero calldata" {
 				call.CallData, call.MethodName, call.MethodParams = &zero, "", nil
 			}
 			task := perRunTask(node)
 			task.MaxExecution = 0
 			need := DeriveWorkflowNeeds(task, nil, sched, skillSepolia)[skillSepolia]
-			report := &SessionGrantReport{}
-			report.observeCalls([]PlannedCall{{Target: token, Calldata: common.FromHex(zero)}})
-			for _, observed := range []*SessionGrantReport{nil, report} {
+			for _, observed := range []*SessionGrantReport{nil, observedZero} {
 				auth := BuildAuthorization(policy, need, observed, sched)
 				require.Equal(t, tc.status, auth.Status)
 				require.Equal(t, tc.status == AuthCapNeedsInput, auth.Required.CapNeedsInput)
 				require.True(t, BuildAuthorization(nil, need, observed, sched).Required.CapNeedsInput)
 			}
 			// A positive observed amount must still be sized across all runs.
-			positive := approveCalldataHex(payee, 1)
-			report.observeCalls([]PlannedCall{{Target: token, Calldata: common.FromHex(positive)}})
-			require.Equal(t, AuthCapNeedsInput, BuildAuthorization(policy, need, report, sched).Status)
+			require.Equal(t, AuthCapNeedsInput, BuildAuthorization(policy, need, observedPositive, sched).Status)
 		})
 	}
 }
