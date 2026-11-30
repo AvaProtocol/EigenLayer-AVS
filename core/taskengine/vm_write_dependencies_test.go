@@ -118,6 +118,48 @@ func TestWriteDependenciesPendingNativeTransferStillBlocksInSimulation(t *testin
 	require.True(t, dependencyStep(t, vm, "report").Success)
 }
 
+func TestWriteDependenciesResolveLoopInputOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input any
+		empty bool
+	}{
+		{"empty array", []any{}, true},
+		{"nonempty array", []any{"item"}, false},
+		{"non-array", "item", false},
+		{"unresolved", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch := &avsproto.TaskNode{Id: "batch", Name: "batch", Type: avsproto.NodeType_NODE_TYPE_LOOP,
+				TaskType: &avsproto.TaskNode_Loop{Loop: &avsproto.LoopNode{
+					Config: &avsproto.LoopNode_Config{InputVariable: "{{loadItems()}}", IterVal: "item"},
+					Runner: &avsproto.LoopNode_ContractWrite{ContractWrite: &avsproto.ContractWriteNode{Config: &avsproto.ContractWriteNode_Config{}}},
+				}}}
+			vm := dependencyVM(t, []*avsproto.TaskNode{dependencyWrite("approve"), batch, dependencyWrite("supply")}, []*avsproto.TaskEdge{
+				{Source: "trigger", Target: "approve"}, {Source: "approve", Target: "batch"}, {Source: "batch", Target: "supply"},
+			})
+			vm.ExecutionLogs = []*avsproto.Execution_Step{{Id: "approve", Name: "approve", Error: "approval refused"}}
+			vm.resumeCompleted = map[string]bool{"approve": true}
+			var calls atomic.Int32
+			vm.AddVar("loadItems", func() any {
+				calls.Add(1)
+				return tc.input
+			})
+			require.NoError(t, vm.Run())
+			require.EqualValues(t, 1, calls.Load())
+			step := dependencyStep(t, vm, "batch")
+			require.Equal(t, tc.empty, step.Success)
+			if tc.empty {
+				require.Equal(t, []any{}, step.GetLoop().GetData().AsInterface())
+			} else {
+				require.Equal(t, avsproto.ErrorCode_WRITE_PREREQUISITE_FAILED, step.ErrorCode)
+				require.Equal(t, map[string]any{}, step.GetLoop().GetData().AsInterface())
+			}
+			require.Equal(t, avsproto.ErrorCode_WRITE_PREREQUISITE_FAILED, dependencyStep(t, vm, "supply").ErrorCode)
+		})
+	}
+}
+
 func TestWriteDependenciesRestoredOutcomes(t *testing.T) {
 	for _, outcome := range []string{"confirmed", "reverted", "unresolved", "pending"} {
 		t.Run(outcome, func(t *testing.T) {

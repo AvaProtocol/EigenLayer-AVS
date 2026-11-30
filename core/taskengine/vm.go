@@ -1530,12 +1530,10 @@ func (v *VM) executeNode(node *avsproto.TaskNode) (*Step, error) {
 		processor.SetInputVarForStep(node.Id, inputData)
 	}
 
-	// Keep off-chain processing and terminal reports running, but never submit
-	// a dependent transaction after a failed or unresolved upstream write. A
-	// loop with nothing to iterate submits nothing, so it runs as usual.
-	if isWorkflowWrite(node) {
-		if prerequisite := v.reconciledWritePrerequisite(node.Id); prerequisite != nil && !v.loopHasNothingToSubmit(node) {
-			v.recordSkippedWrite(node, prerequisite)
+	// The loop runner checks its prerequisite against the items it will iterate.
+	if node.GetLoop() == nil && isWorkflowWrite(node) {
+		if prerequisite := v.reconciledWritePrerequisite(node.Id); prerequisite != nil {
+			v.addExecutionLog(v.skippedWriteStep(node, prerequisite))
 			return nil, nil
 		}
 	}
@@ -5111,41 +5109,36 @@ func (v *VM) executeNodeDirect(node *avsproto.TaskNode, stepID string) (*avsprot
 
 // executeLoopWithQueue executes a loop node using the execution queue instead of recursive VM calls
 func (v *VM) executeLoopWithQueue(stepID string, taskNode *avsproto.TaskNode, node *avsproto.LoopNode) (*avsproto.Execution_Step, error) {
+	isOnChainOp := isWorkflowWrite(taskNode)
+	var prerequisite *avsproto.Execution_Step
+	if isOnChainOp {
+		// Reconciliation can update an upstream loop's published output.
+		prerequisite = v.reconciledWritePrerequisite(stepID)
+	}
 	// Use shared function to create execution step
 	s := CreateNodeExecutionStep(stepID, taskNode, v)
 
 	var log strings.Builder
 	log.WriteString(fmt.Sprintf("Start loop execution at %s", time.Now()))
 
-	// Get configuration from node.Config
-	if node.Config == nil {
-		err := fmt.Errorf("LoopNode Config is nil")
-		log.WriteString(fmt.Sprintf("\nError: %s", err.Error()))
-		finalizeStep(s, false, nil, err.Error(), log.String())
-		return s, err
+	// Resolve once. Only a known empty array can run behind a failed write.
+	inputArray, _, resolveErr := resolveLoopInputVariable(v, node.Config)
+	if prerequisite != nil && (resolveErr != nil || len(inputArray) > 0) {
+		return v.skippedWriteStep(taskNode, prerequisite), nil
 	}
-
-	inputNodeName := node.Config.InputVariable
-	iterVal := node.Config.IterVal
-	iterKey := node.Config.IterKey
-	executionMode := node.Config.ExecutionMode
-
-	// Detect on-chain operations (contractWrite, ethTransfer) for timeout and mode decisions
-	isContractWrite := node.GetContractWrite() != nil
-	isEthTransfer := node.GetEthTransfer() != nil
-	isOnChainOp := isContractWrite || isEthTransfer
-
-	// Short collector timeouts cannot truncate a submitted operation's bounded
-	// confirmation wait. Off-chain runner timeouts keep their configured value.
-	iterationTimeout := loopIterationTimeout(time.Duration(node.Config.IterationTimeout)*time.Second, isOnChainOp)
-
-	// Resolve input variable from template expression (e.g., "{{settings.address_list}}")
-	inputArray, _, resolveErr := resolveLoopInputVariable(v, inputNodeName)
 	if resolveErr != nil {
 		log.WriteString(fmt.Sprintf("\nError: %s", resolveErr.Error()))
 		finalizeStep(s, false, nil, resolveErr.Error(), log.String())
 		return s, resolveErr
 	}
+
+	iterVal := node.Config.IterVal
+	iterKey := node.Config.IterKey
+	executionMode := node.Config.ExecutionMode
+
+	// Short collector timeouts cannot truncate a submitted operation's bounded
+	// confirmation wait. Off-chain runner timeouts keep their configured value.
+	iterationTimeout := loopIterationTimeout(time.Duration(node.Config.IterationTimeout)*time.Second, isOnChainOp)
 
 	// Fan-out ceiling (limits.go). The trigger floors bound how often a task
 	// runs, not how much a single run does — without this, one execution can
