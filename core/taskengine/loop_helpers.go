@@ -409,7 +409,7 @@ func buildIterInputs(parentVars map[string]interface{}, iterVal string, iterKey 
 
 // resolveLoopInputVariable resolves and validates the loop input variable.
 //
-// inputNodeName is a template expression (e.g., "{{settings.address_list}}" or
+// The configured input is a template expression (e.g., "{{settings.address_list}}" or
 // "{{custom_code1.data}}"). The expression is resolved against vm.vars using the
 // Goja JS VM. The resolved value must be an array.
 //
@@ -417,7 +417,11 @@ func buildIterInputs(parentVars map[string]interface{}, iterVal string, iterKey 
 //   - []interface{}: The resolved input array
 //   - string: The template expression that was resolved
 //   - error: Error if expression is invalid, value not found, or not an array
-func resolveLoopInputVariable(vm *VM, inputNodeName string) ([]interface{}, string, error) {
+func resolveLoopInputVariable(vm *VM, config *avsproto.LoopNode_Config) ([]interface{}, string, error) {
+	if config == nil {
+		return nil, "", fmt.Errorf("LoopNode Config is nil")
+	}
+	inputNodeName := config.InputVariable
 	// Extract the expression from {{ }} delimiters
 	expr := strings.TrimSpace(inputNodeName)
 	if strings.HasPrefix(expr, "{{") && strings.HasSuffix(expr, "}}") {

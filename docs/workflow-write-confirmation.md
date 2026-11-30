@@ -38,3 +38,9 @@ UserOperationRevertReason event from the resolved chain's EntryPoint is decoded.
 Skipped writes have metadata.skipped=true and no transaction or gas. Their
 output.data is an empty object, and node input/data variables exist for terminal
 reports. The failed prerequisite retains its receipt, hash and actual effects.
+
+After reconciling its prerequisite, a write loop resolves `inputVariable` once.
+The prerequisite check and the runner use that same array. An empty array
+completes successfully with `output.data = []`, including the ETH loop in a
+token-only Sweep. A failed or unresolved prerequisite still blocks a loop
+whose input is nonempty or cannot be resolved to an array.

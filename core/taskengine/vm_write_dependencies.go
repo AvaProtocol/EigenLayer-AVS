@@ -115,10 +115,10 @@ func pendingETHTransfer(step *avsproto.Execution_Step) bool {
 	return ok && metadata["receiptStatus"] == "pending"
 }
 
-// recordSkippedWrite records that no submission was attempted. Success stays
+// skippedWriteStep publishes the empty output and returns the step for logging. Success stays
 // false, so a successful terminal report cannot turn the workflow green.
 // The original step (including receipt/hash and actual effects) stays intact.
-func (v *VM) recordSkippedWrite(node *avsproto.TaskNode, prerequisite *avsproto.Execution_Step) {
+func (v *VM) skippedWriteStep(node *avsproto.TaskNode, prerequisite *avsproto.Execution_Step) *avsproto.Execution_Step {
 	reason := prerequisite.Error
 	if reason == "" {
 		reason = "the prerequisite write did not confirm successfully"
@@ -146,5 +146,5 @@ func (v *VM) recordSkippedWrite(node *avsproto.TaskNode, prerequisite *avsproto.
 	case node.GetLoop() != nil:
 		step.OutputData = &avsproto.Execution_Step_Loop{Loop: &avsproto.LoopNode_Output{Data: data}}
 	}
-	v.addExecutionLog(step)
+	return step
 }
