@@ -2,7 +2,6 @@ package taskengine
 
 import (
 	"math/big"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +25,7 @@ func TestAllowanceResetAsksForTheCapPreparationRequires(t *testing.T) {
 			call := reset.GetContractWrite().Config.MethodCalls[0]
 			call.MethodName, call.MethodParams = "approve", []string{payee.Hex(), "0"}
 			if encoding == "calldata" {
-				data := selectorApprove + strings.TrimPrefix(transferCalldata(payee, big.NewInt(0)), selectorTransfer)
+				data := approveCalldataHex(payee, 0)
 				call.CallData = &data
 				call.MethodName, call.MethodParams = "", nil
 			}
@@ -69,8 +68,11 @@ func TestAllowanceResetAsksForTheCapPreparationRequires(t *testing.T) {
 			require.Empty(t, covered.PerRunUnsizedTokens)
 
 			policy.Owner, policy.SessionSigner = &owner, &spSigner
-			policy.Grant = existing.Grant
-			policy.Grant.AppliedAt = 1
+			// The budget fixture is already applied. Supply its stored install
+			// authorization so it passes the same validation as a real record.
+			applied := *existing.Grant
+			applied.AppliedAt = policy.Grant.AppliedAt
+			policy.Grant = &applied
 			policy.NativeSpendCap, policy.BudgetStartNative, rem.Native = nil, nil, nil
 			budget := withPolicy(policy)
 			require.Equal(t, AuthNotCovered, budget.Status)
@@ -126,4 +128,46 @@ func TestZeroTransferRequiresACapForANewToken(t *testing.T) {
 	require.True(t, verdict.Required.CapNeedsInput)
 	require.Equal(t, []common.Address{common.HexToAddress(skillUSDC)}, verdict.PerRunUnsizedTokens)
 	require.Empty(t, verdict.PerRun.Caps)
+}
+
+func TestAllowanceResetOnOpenEndedSchedule(t *testing.T) {
+	token, payee := common.HexToAddress(skillWETH), common.HexToAddress("0x53")
+	policy := spPolicy("legacy", common.HexToAddress("0x52"), 1, model.SessionPolicyActive)
+	policy.AllowedActions = []model.AllowedAction{{Target: &token, Selectors: []string{selectorApprove}}}
+	policy.ERC20SpendCaps = []model.ERC20SpendCap{skillCap(skillWETH, "10")}
+	sched := SkillSchedule{Now: time.Now()}
+	for _, tc := range []struct {
+		name, amount string
+		status       string
+	}{
+		{"zero", "0", AuthCovered},
+		{"zero calldata", "0", AuthCovered},
+		{"positive", "1", AuthCapNeedsInput},
+		{"dynamic", "{{quote.data}}", AuthCapNeedsInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := perRunUnknownTransferNode("reset", skillWETH, payee, skillSepolia)
+			call := node.GetContractWrite().Config.MethodCalls[0]
+			call.MethodName, call.MethodParams = "approve", []string{payee.Hex(), tc.amount}
+			zero := approveCalldataHex(payee, 0)
+			if tc.name == "zero calldata" {
+				call.CallData, call.MethodName, call.MethodParams = &zero, "", nil
+			}
+			task := perRunTask(node)
+			task.MaxExecution = 0
+			need := DeriveWorkflowNeeds(task, nil, sched, skillSepolia)[skillSepolia]
+			report := &SessionGrantReport{}
+			report.observeCalls([]PlannedCall{{Target: token, Calldata: common.FromHex(zero)}})
+			for _, observed := range []*SessionGrantReport{nil, report} {
+				auth := BuildAuthorization(policy, need, observed, sched)
+				require.Equal(t, tc.status, auth.Status)
+				require.Equal(t, tc.status == AuthCapNeedsInput, auth.Required.CapNeedsInput)
+				require.True(t, BuildAuthorization(nil, need, observed, sched).Required.CapNeedsInput)
+			}
+			// A positive observed amount must still be sized across all runs.
+			positive := approveCalldataHex(payee, 1)
+			report.observeCalls([]PlannedCall{{Target: token, Calldata: common.FromHex(positive)}})
+			require.Equal(t, AuthCapNeedsInput, BuildAuthorization(policy, need, report, sched).Status)
+		})
+	}
 }

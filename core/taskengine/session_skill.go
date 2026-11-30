@@ -667,6 +667,11 @@ func DeriveWorkflowNeeds(task *avsproto.Task, settings map[string]any, sched Ski
 			need.nodeSends[token].ceiling = true
 			return
 		}
+		if spendLimited && !runsKnown && site.amount != nil && site.amount.Sign() == 0 {
+			// Repeating a fixed zero still spends zero, even with no run limit.
+			noteNodeSend(need, token, site.amount)
+			return
+		}
 		if spendLimited && (site.amountUnknown || site.loopUnknown || !runsKnown) {
 			need.CapNeedsInput = true
 			markUnsizedToken(need, site.target)
@@ -1629,9 +1634,9 @@ func decodeCall(calldata, method string, params []string, scope fundScope) (sel 
 			selOK = sel != "0x00000000"
 			if decoded, ok := decodeSpendAmount(data); ok {
 				if decoded.Sign() == 0 {
-					// An explicit zero, such as an allowance reset, is
-					// known: no amount, as resolveAmount reads "0".
-					return sel, selOK, nil, false, false
+					// Keep the explicit zero for unbounded schedules. It
+					// contributes no positive cap, as with method params.
+					return sel, selOK, decoded, false, false
 				}
 				return sel, selOK, decoded, true, false
 			}
@@ -1710,7 +1715,7 @@ func resolveAmount(raw string, scope fundScope) (*big.Int, bool, bool) {
 		return nil, false, true
 	}
 	if n, ok := new(big.Int).SetString(s, 10); ok && n.Sign() == 0 {
-		return nil, false, false
+		return n, false, false
 	}
 	n, err := parseCapAmount(s)
 	if err != nil {
@@ -2430,7 +2435,17 @@ func fillObserved(need *WorkflowNeed, saw bool, planned []PlannedCall, tokenSpen
 	}
 	runs, known := remainingRuns(sched, sched.Crons)
 	if !known || runs <= 0 {
-		filled.CapNeedsInput = filled.CapNeedsInput || len(missingSpendCapTokens(&filled, nil)) > 0
+		// The walk already flags an unbounded positive or unknown send. Keep
+		// report-only targets unsized unless the workflow fixes the token at
+		// zero and the observed calls agree.
+		if !filled.CapNeedsInput {
+			for _, token := range missingSpendCapTokens(&filled, nil) {
+				if !onlyFixedZeroSends(&filled, token, planned) {
+					filled.CapNeedsInput = true
+					break
+				}
+			}
+		}
 		return &filled
 	}
 	for token, perRun := range tokenSpend {
@@ -2474,6 +2489,33 @@ func fillObserved(need *WorkflowNeed, saw bool, planned []PlannedCall, tokenSpen
 	}
 	filled.CapNeedsInput = false
 	return &filled
+}
+
+// onlyFixedZeroSends requires evidence from the workflow itself. Observing
+// zero once cannot establish how much another run will spend.
+func onlyFixedZeroSends(need *WorkflowNeed, token common.Address, planned []PlannedCall) bool {
+	if len(need.unreadNodes) > 0 {
+		return false
+	}
+	found := false
+	for asset, send := range need.nodeSends {
+		if asset.native || asset.token != token {
+			continue
+		}
+		if send.unsized || send.fixed.Sign() != 0 {
+			return false
+		}
+		found = true
+	}
+	for _, call := range planned {
+		if call.Target == token {
+			amount, ok := decodeSpendAmount(call.Calldata)
+			if !ok || amount.Sign() != 0 {
+				return false
+			}
+		}
+	}
+	return found
 }
 
 // observedSpendSelector is the transfer or approve the simulation ran.
