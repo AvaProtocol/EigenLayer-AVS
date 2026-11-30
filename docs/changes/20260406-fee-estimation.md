@@ -8,7 +8,7 @@ Workflow fees have three components, each with its own unit:
 |-----------|------|---------|
 | `execution_fee` | USD | Flat per-run platform fee |
 | `cogs[]` | WEI | Per-node operational costs (gas, future: external API) |
-| `value_fee` | PERCENTAGE | Workflow-level value capture (% of tx value) |
+| `value_fee` | PERCENTAGE | Effective value-fee rate, currently 0% |
 
 Every fee field uses the `Fee{amount, unit}` structure — self-describing, no implicit units. Non-execution nodes (logic, reads, API calls) have **no fees**.
 
@@ -30,10 +30,10 @@ Tiers are pure pricing groups — meaning comes from classification logic, not t
 | Tier 2 | 0.09% | Optimization/convenience — delay doesn't cause major loss | Rebalancing, DCA, scheduled swaps |
 | Tier 3 | 0.18% | Risk/urgency — must execute or user loses money | Liquidation prevention, auto-repay, stop-loss |
 
-### V1 vs V2 classification
+### Rule-based classification
 
 - **V1 (current):** Rule-based. All workflows with on-chain nodes default to Tier 1.
-- **V2 (future):** LLM-based classification analyzing workflow purpose. e.g., `AAVE.repay()` → Tier 3, `Uniswap.swap()` → Tier 1.
+- A future tier override must match a fixed protocol and method or Skill template. Unmatched on-chain calls use the default tier. The response identifies the matched rule.
 
 ## What has no fee
 
@@ -93,11 +93,11 @@ The API returns fees in mixed units — each field is self-describing via `Fee.u
 |-----------|------|-------------|-----------|
 | `execution_fee` | USD | **Converted to ETH at execution time, included in UserOp** | Reverts if insufficient balance |
 | `cogs` (gas, API) | WEI | **Atomic in UserOp** — native token cost | Blockchain rejects if insufficient |
-| `value_fee` | PERCENTAGE | **Post-paid** — tracked off-chain after execution | User experiences value first |
+| `value_fee` | PERCENTAGE | Disabled. The charge is 0 wei. | No value-fee accrual |
 
 No account balance system or prepaid deposits. The blockchain enforces hard costs — if the smart wallet doesn't have enough ETH, the UserOp reverts automatically.
 
-### Settlement flow
+### Proposed settlement flow for future billing
 
 ```
 1. Build UserOp:
@@ -159,12 +159,15 @@ message NodeCOGS {
 }
 
 message ValueFee {
-  Fee fee = 1;                       // {amount: "0.03", unit: "PERCENTAGE"}
+  Fee fee = 1;                       // effective percentage
   ExecutionTier tier = 2;
   string value_base = 3;            // "input_token_value"
-  string classification_method = 4; // "ruleBased" or "llm" (canonical REST values)
+  string classification_method = 4; // "ruleBased"
   float confidence = 5;
   string reason = 6;
+  optional bool enabled = 7;
+  Fee charge_amount = 8;
+  string matched_rule = 9;
 }
 ```
 
@@ -180,11 +183,14 @@ message ValueFee {
   "cogs": [],
   "value_fee": {
     "fee": { "amount": "0", "unit": "PERCENTAGE" },
+    "enabled": false,
+    "charge_amount": { "amount": "0", "unit": "WEI" },
     "tier": "EXECUTION_TIER_UNSPECIFIED",
     "value_base": "",
     "classification_method": "ruleBased",
     "confidence": 1.0,
-    "reason": "Workflow has no on-chain execution nodes — no value-capture fee"
+    "matched_rule": "no_on_chain_execution",
+    "reason": "Workflow has no on-chain execution nodes"
   },
   "discounts": [],
   "pricing_model": "v1"
@@ -207,12 +213,15 @@ message ValueFee {
     }
   ],
   "value_fee": {
-    "fee": { "amount": "0.03", "unit": "PERCENTAGE" },
+    "fee": { "amount": "0", "unit": "PERCENTAGE" },
+    "enabled": false,
+    "charge_amount": { "amount": "0", "unit": "WEI" },
     "tier": "EXECUTION_TIER_1",
     "value_base": "input_token_value",
     "classification_method": "ruleBased",
     "confidence": 1.0,
-    "reason": "V1 default: workflow contains on-chain execution nodes"
+    "matched_rule": "default_on_chain_execution",
+    "reason": "On-chain execution defaults to tier 1. Value-fee billing is disabled."
   },
   "discounts": [],
   "pricing_model": "v1"
@@ -246,12 +255,15 @@ message ValueFee {
     }
   ],
   "value_fee": {
-    "fee": { "amount": "0.03", "unit": "PERCENTAGE" },
+    "fee": { "amount": "0", "unit": "PERCENTAGE" },
+    "enabled": false,
+    "charge_amount": { "amount": "0", "unit": "WEI" },
     "tier": "EXECUTION_TIER_1",
     "value_base": "input_token_value",
     "classification_method": "ruleBased",
     "confidence": 1.0,
-    "reason": "V1 default: workflow contains on-chain execution nodes"
+    "matched_rule": "default_on_chain_execution",
+    "reason": "On-chain execution defaults to tier 1. Value-fee billing is disabled."
   },
   "discounts": [],
   "pricing_model": "v1",
@@ -276,11 +288,11 @@ message Execution {
 - `value_fee` — populated after execution based on step composition (nil for pending executions where steps are unknown)
 - Step-level gas tracking (`gas_used`, `gas_price`, `total_gas_cost` per step) is preserved as raw execution data
 
-### Total fee formula
+### Proposed total once value-fee billing is enabled
 
 ```
 Total per execution = execution_fee + Σ(cogs) + (value_fee.percentage × tx_value)
                       |_______atomic (in UserOp)_______|   |____post-paid____|
 ```
 
-`execution_fee` and `cogs` are known at estimation time. `value_fee` depends on actual transaction value at execution time. No totals in the API — client computes.
+`execution_fee` and `cogs` are known at estimation time. `value_fee` depends on actual transaction value at execution time. Today the value-fee charge is zero for every workflow.

@@ -799,7 +799,7 @@ message Execution {
   // Fees actually charged for this execution (matches EstimateFeesResp format)
   Fee execution_fee = 7;            // Flat platform fee charged {amount, unit: "USD"}
   repeated NodeCOGS cogs = 9;      // Per-node actual gas/API costs {fee: {amount, unit: "WEI"}}
-  ValueFee value_fee = 10;         // Value-capture fee charged (post-paid) {fee: {amount, unit: "PERCENTAGE"}}
+  ValueFee value_fee = 10;         // Effective value fee and the rule used to classify the workflow.
 
   // Durable execution (suspend/resume). Set only while status == WAITING; cleared
   // on resume to a terminal status. The accumulated `steps` above carry each
@@ -1525,12 +1525,15 @@ message NodeCOGS {
 // Workflow-level value-capture fee.
 // Single fee for the entire workflow based on what it does (not per-node).
 message ValueFee {
-  Fee fee = 1;                       // { amount: "0.03", unit: "PERCENTAGE" }
+  Fee fee = 1;                       // Effective percentage; zero while billing is disabled.
   ExecutionTier tier = 2;            // Pricing group (TIER_1, TIER_2, TIER_3)
   string value_base = 3;            // What the percentage applies to (e.g., "input_token_value")
-  string classification_method = 4;  // canonical REST values: "ruleBased" (V1) or "llm" (V2) — see core/taskengine/fee_enums.go and OpenAPI enum ValueFeeClassificationMethod
+  string classification_method = 4;  // Deterministic classification ("ruleBased").
   float confidence = 5;              // Classification confidence (0.0–1.0)
   string reason = 6;                 // Why this tier was assigned
+  optional bool enabled = 7;        // Whether value-fee billing applies to this workflow
+  Fee charge_amount = 8;            // Monetary cost when known (zero WEI while disabled)
+  string matched_rule = 9;          // Stable identifier for the matching tier rule
 }
 
 // Promotional discount

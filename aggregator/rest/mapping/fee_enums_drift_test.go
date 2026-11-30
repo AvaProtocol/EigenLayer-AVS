@@ -52,11 +52,9 @@ func TestFeeEnumsDriftFromOpenAPI(t *testing.T) {
 			name: "ValueFee.classificationMethod",
 			openAPI: []string{
 				string(generated.RuleBased),
-				string(generated.Llm),
 			},
 			engine: []string{
 				taskengine.ClassificationMethodRuleBased,
-				taskengine.ClassificationMethodLLM,
 			},
 		},
 		{
@@ -113,7 +111,7 @@ func TestFeeEnumsDriftCountFromGeneratedSource(t *testing.T) {
 	// above. Update both together.
 	targets := map[string]int{
 		"NodeCOGSCostType":             3, // gas, externalApi, walletCreation
-		"ValueFeeClassificationMethod": 2, // ruleBased, llm
+		"ValueFeeClassificationMethod": 1, // ruleBased
 		"FeeDiscountDiscountType":      4, // newUser, volume, promotional, betaProgram
 	}
 	found := map[string]int{}

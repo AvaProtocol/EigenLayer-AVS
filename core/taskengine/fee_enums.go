@@ -27,7 +27,6 @@ const (
 // Mirrors the OpenAPI enum ValueFeeClassificationMethod.
 const (
 	ClassificationMethodRuleBased = "ruleBased"
-	ClassificationMethodLLM       = "llm"
 )
 
 // DiscountType values for FeeDiscount.discount_type. Mirrors the

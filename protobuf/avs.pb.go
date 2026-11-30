@@ -2286,7 +2286,7 @@ type Execution struct {
 	// Fees actually charged for this execution (matches EstimateFeesResp format)
 	ExecutionFee *Fee        `protobuf:"bytes,7,opt,name=execution_fee,json=executionFee,proto3" json:"execution_fee,omitempty"` // Flat platform fee charged {amount, unit: "USD"}
 	Cogs         []*NodeCOGS `protobuf:"bytes,9,rep,name=cogs,proto3" json:"cogs,omitempty"`                                     // Per-node actual gas/API costs {fee: {amount, unit: "WEI"}}
-	ValueFee     *ValueFee   `protobuf:"bytes,10,opt,name=value_fee,json=valueFee,proto3" json:"value_fee,omitempty"`            // Value-capture fee charged (post-paid) {fee: {amount, unit: "PERCENTAGE"}}
+	ValueFee     *ValueFee   `protobuf:"bytes,10,opt,name=value_fee,json=valueFee,proto3" json:"value_fee,omitempty"`            // Effective value fee and the rule used to classify the workflow.
 	// Durable execution (suspend/resume). Set only while status == WAITING; cleared
 	// on resume to a terminal status. The accumulated `steps` above carry each
 	// completed step's output, so they are the resumable state — these fields just
@@ -6935,12 +6935,15 @@ func (x *NodeCOGS) GetGasUnits() string {
 // Single fee for the entire workflow based on what it does (not per-node).
 type ValueFee struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
-	Fee                  *Fee                   `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee,omitempty"`                                                               // { amount: "0.03", unit: "PERCENTAGE" }
+	Fee                  *Fee                   `protobuf:"bytes,1,opt,name=fee,proto3" json:"fee,omitempty"`                                                               // Effective percentage; zero while billing is disabled.
 	Tier                 ExecutionTier          `protobuf:"varint,2,opt,name=tier,proto3,enum=aggregator.ExecutionTier" json:"tier,omitempty"`                              // Pricing group (TIER_1, TIER_2, TIER_3)
 	ValueBase            string                 `protobuf:"bytes,3,opt,name=value_base,json=valueBase,proto3" json:"value_base,omitempty"`                                  // What the percentage applies to (e.g., "input_token_value")
-	ClassificationMethod string                 `protobuf:"bytes,4,opt,name=classification_method,json=classificationMethod,proto3" json:"classification_method,omitempty"` // canonical REST values: "ruleBased" (V1) or "llm" (V2) — see core/taskengine/fee_enums.go and OpenAPI enum ValueFeeClassificationMethod
+	ClassificationMethod string                 `protobuf:"bytes,4,opt,name=classification_method,json=classificationMethod,proto3" json:"classification_method,omitempty"` // Deterministic classification ("ruleBased").
 	Confidence           float32                `protobuf:"fixed32,5,opt,name=confidence,proto3" json:"confidence,omitempty"`                                               // Classification confidence (0.0–1.0)
 	Reason               string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`                                                         // Why this tier was assigned
+	Enabled              *bool                  `protobuf:"varint,7,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`                                                // Whether value-fee billing applies to this workflow
+	ChargeAmount         *Fee                   `protobuf:"bytes,8,opt,name=charge_amount,json=chargeAmount,proto3" json:"charge_amount,omitempty"`                         // Monetary cost when known (zero WEI while disabled)
+	MatchedRule          string                 `protobuf:"bytes,9,opt,name=matched_rule,json=matchedRule,proto3" json:"matched_rule,omitempty"`                            // Stable identifier for the matching tier rule
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -7013,6 +7016,27 @@ func (x *ValueFee) GetConfidence() float32 {
 func (x *ValueFee) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *ValueFee) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *ValueFee) GetChargeAmount() *Fee {
+	if x != nil {
+		return x.ChargeAmount
+	}
+	return nil
+}
+
+func (x *ValueFee) GetMatchedRule() string {
+	if x != nil {
+		return x.MatchedRule
 	}
 	return ""
 }
@@ -11010,7 +11034,7 @@ const file_avs_proto_rawDesc = "" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1b\n" +
 	"\tcost_type\x18\x02 \x01(\tR\bcostType\x12!\n" +
 	"\x03fee\x18\x03 \x01(\v2\x0f.aggregator.FeeR\x03fee\x12\x1b\n" +
-	"\tgas_units\x18\x04 \x01(\tR\bgasUnits\"\xe8\x01\n" +
+	"\tgas_units\x18\x04 \x01(\tR\bgasUnits\"\xec\x02\n" +
 	"\bValueFee\x12!\n" +
 	"\x03fee\x18\x01 \x01(\v2\x0f.aggregator.FeeR\x03fee\x12-\n" +
 	"\x04tier\x18\x02 \x01(\x0e2\x19.aggregator.ExecutionTierR\x04tier\x12\x1d\n" +
@@ -11020,7 +11044,12 @@ const file_avs_proto_rawDesc = "" +
 	"\n" +
 	"confidence\x18\x05 \x01(\x02R\n" +
 	"confidence\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reason\"\xbb\x01\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reason\x12\x1d\n" +
+	"\aenabled\x18\a \x01(\bH\x00R\aenabled\x88\x01\x01\x124\n" +
+	"\rcharge_amount\x18\b \x01(\v2\x0f.aggregator.FeeR\fchargeAmount\x12!\n" +
+	"\fmatched_rule\x18\t \x01(\tR\vmatchedRuleB\n" +
+	"\n" +
+	"\b_enabled\"\xbb\x01\n" +
 	"\vFeeDiscount\x12#\n" +
 	"\rdiscount_type\x18\x01 \x01(\tR\fdiscountType\x12#\n" +
 	"\rdiscount_name\x18\x02 \x01(\tR\fdiscountName\x12+\n" +
@@ -11445,86 +11474,87 @@ var file_avs_proto_depIdxs = []int32{
 	87,  // 115: aggregator.NodeCOGS.fee:type_name -> aggregator.Fee
 	87,  // 116: aggregator.ValueFee.fee:type_name -> aggregator.Fee
 	2,   // 117: aggregator.ValueFee.tier:type_name -> aggregator.ExecutionTier
-	87,  // 118: aggregator.FeeDiscount.discount:type_name -> aggregator.Fee
-	5,   // 119: aggregator.EstimateFeesResp.error_code:type_name -> aggregator.ErrorCode
-	88,  // 120: aggregator.EstimateFeesResp.native_token:type_name -> aggregator.NativeToken
-	87,  // 121: aggregator.EstimateFeesResp.execution_fee:type_name -> aggregator.Fee
-	89,  // 122: aggregator.EstimateFeesResp.cogs:type_name -> aggregator.NodeCOGS
-	90,  // 123: aggregator.EstimateFeesResp.value_fee:type_name -> aggregator.ValueFee
-	91,  // 124: aggregator.EstimateFeesResp.discounts:type_name -> aggregator.FeeDiscount
-	147, // 125: aggregator.FixedTimeTrigger.Output.data:type_name -> google.protobuf.Value
-	147, // 126: aggregator.CronTrigger.Output.data:type_name -> google.protobuf.Value
-	147, // 127: aggregator.BlockTrigger.Output.data:type_name -> google.protobuf.Value
-	147, // 128: aggregator.EventTrigger.Query.contract_abi:type_name -> google.protobuf.Value
-	93,  // 129: aggregator.EventTrigger.Query.conditions:type_name -> aggregator.EventCondition
-	102, // 130: aggregator.EventTrigger.Query.method_calls:type_name -> aggregator.EventTrigger.MethodCall
-	101, // 131: aggregator.EventTrigger.Config.queries:type_name -> aggregator.EventTrigger.Query
-	147, // 132: aggregator.EventTrigger.Output.data:type_name -> google.protobuf.Value
-	147, // 133: aggregator.ManualTrigger.Config.data:type_name -> google.protobuf.Value
-	107, // 134: aggregator.ManualTrigger.Config.headers:type_name -> aggregator.ManualTrigger.Config.HeadersEntry
-	108, // 135: aggregator.ManualTrigger.Config.pathParams:type_name -> aggregator.ManualTrigger.Config.PathParamsEntry
-	4,   // 136: aggregator.ManualTrigger.Config.lang:type_name -> aggregator.Lang
-	147, // 137: aggregator.ManualTrigger.Output.data:type_name -> google.protobuf.Value
-	147, // 138: aggregator.ETHTransferNode.Output.data:type_name -> google.protobuf.Value
-	147, // 139: aggregator.ContractWriteNode.Config.contract_abi:type_name -> google.protobuf.Value
-	112, // 140: aggregator.ContractWriteNode.Config.method_calls:type_name -> aggregator.ContractWriteNode.MethodCall
-	147, // 141: aggregator.ContractWriteNode.Output.data:type_name -> google.protobuf.Value
-	147, // 142: aggregator.ContractWriteNode.MethodResult.method_abi:type_name -> google.protobuf.Value
-	147, // 143: aggregator.ContractWriteNode.MethodResult.receipt:type_name -> google.protobuf.Value
-	147, // 144: aggregator.ContractWriteNode.MethodResult.value:type_name -> google.protobuf.Value
-	5,   // 145: aggregator.ContractWriteNode.MethodResult.error_code:type_name -> aggregator.ErrorCode
-	148, // 146: aggregator.ContractWriteNode.MethodResult.error_details:type_name -> google.protobuf.Struct
-	147, // 147: aggregator.ContractReadNode.Config.contract_abi:type_name -> google.protobuf.Value
-	115, // 148: aggregator.ContractReadNode.Config.method_calls:type_name -> aggregator.ContractReadNode.MethodCall
-	119, // 149: aggregator.ContractReadNode.MethodResult.data:type_name -> aggregator.ContractReadNode.MethodResult.StructuredField
-	147, // 150: aggregator.ContractReadNode.Output.data:type_name -> google.protobuf.Value
-	122, // 151: aggregator.GraphQLQueryNode.Config.variables:type_name -> aggregator.GraphQLQueryNode.Config.VariablesEntry
-	147, // 152: aggregator.GraphQLQueryNode.Output.data:type_name -> google.protobuf.Value
-	125, // 153: aggregator.RestAPINode.Config.headers:type_name -> aggregator.RestAPINode.Config.HeadersEntry
-	147, // 154: aggregator.RestAPINode.Config.options:type_name -> google.protobuf.Value
-	147, // 155: aggregator.RestAPINode.Output.data:type_name -> google.protobuf.Value
-	4,   // 156: aggregator.CustomCodeNode.Config.lang:type_name -> aggregator.Lang
-	147, // 157: aggregator.CustomCodeNode.Output.data:type_name -> google.protobuf.Value
-	147, // 158: aggregator.BalanceNode.Output.data:type_name -> google.protobuf.Value
-	103, // 159: aggregator.AwaitNode.Config.chain_event:type_name -> aggregator.EventTrigger.Config
-	147, // 160: aggregator.AwaitNode.Output.data:type_name -> google.protobuf.Value
-	132, // 161: aggregator.BranchNode.Config.conditions:type_name -> aggregator.BranchNode.Condition
-	147, // 162: aggregator.BranchNode.Output.data:type_name -> google.protobuf.Value
-	147, // 163: aggregator.FilterNode.Output.data:type_name -> google.protobuf.Value
-	3,   // 164: aggregator.LoopNode.Config.execution_mode:type_name -> aggregator.ExecutionMode
-	147, // 165: aggregator.LoopNode.Output.data:type_name -> google.protobuf.Value
-	5,   // 166: aggregator.Execution.Step.error_code:type_name -> aggregator.ErrorCode
-	148, // 167: aggregator.Execution.Step.error_details:type_name -> google.protobuf.Struct
-	147, // 168: aggregator.Execution.Step.config:type_name -> google.protobuf.Value
-	147, // 169: aggregator.Execution.Step.metadata:type_name -> google.protobuf.Value
-	147, // 170: aggregator.Execution.Step.execution_context:type_name -> google.protobuf.Value
-	100, // 171: aggregator.Execution.Step.block_trigger:type_name -> aggregator.BlockTrigger.Output
-	96,  // 172: aggregator.Execution.Step.fixed_time_trigger:type_name -> aggregator.FixedTimeTrigger.Output
-	98,  // 173: aggregator.Execution.Step.cron_trigger:type_name -> aggregator.CronTrigger.Output
-	104, // 174: aggregator.Execution.Step.event_trigger:type_name -> aggregator.EventTrigger.Output
-	106, // 175: aggregator.Execution.Step.manual_trigger:type_name -> aggregator.ManualTrigger.Output
-	110, // 176: aggregator.Execution.Step.eth_transfer:type_name -> aggregator.ETHTransferNode.Output
-	121, // 177: aggregator.Execution.Step.graphql:type_name -> aggregator.GraphQLQueryNode.Output
-	118, // 178: aggregator.Execution.Step.contract_read:type_name -> aggregator.ContractReadNode.Output
-	113, // 179: aggregator.Execution.Step.contract_write:type_name -> aggregator.ContractWriteNode.Output
-	127, // 180: aggregator.Execution.Step.custom_code:type_name -> aggregator.CustomCodeNode.Output
-	124, // 181: aggregator.Execution.Step.rest_api:type_name -> aggregator.RestAPINode.Output
-	134, // 182: aggregator.Execution.Step.branch:type_name -> aggregator.BranchNode.Output
-	136, // 183: aggregator.Execution.Step.filter:type_name -> aggregator.FilterNode.Output
-	138, // 184: aggregator.Execution.Step.loop:type_name -> aggregator.LoopNode.Output
-	129, // 185: aggregator.Execution.Step.balance:type_name -> aggregator.BalanceNode.Output
-	147, // 186: aggregator.Task.InputVariablesEntry.value:type_name -> google.protobuf.Value
-	147, // 187: aggregator.CreateTaskReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
-	147, // 188: aggregator.TriggerTaskReq.TriggerInputEntry.value:type_name -> google.protobuf.Value
-	147, // 189: aggregator.RunNodeWithInputsReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
-	147, // 190: aggregator.RunTriggerReq.TriggerInputEntry.value:type_name -> google.protobuf.Value
-	147, // 191: aggregator.SimulateTaskReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
-	147, // 192: aggregator.EstimateFeesReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
-	193, // [193:193] is the sub-list for method output_type
-	193, // [193:193] is the sub-list for method input_type
-	193, // [193:193] is the sub-list for extension type_name
-	193, // [193:193] is the sub-list for extension extendee
-	0,   // [0:193] is the sub-list for field type_name
+	87,  // 118: aggregator.ValueFee.charge_amount:type_name -> aggregator.Fee
+	87,  // 119: aggregator.FeeDiscount.discount:type_name -> aggregator.Fee
+	5,   // 120: aggregator.EstimateFeesResp.error_code:type_name -> aggregator.ErrorCode
+	88,  // 121: aggregator.EstimateFeesResp.native_token:type_name -> aggregator.NativeToken
+	87,  // 122: aggregator.EstimateFeesResp.execution_fee:type_name -> aggregator.Fee
+	89,  // 123: aggregator.EstimateFeesResp.cogs:type_name -> aggregator.NodeCOGS
+	90,  // 124: aggregator.EstimateFeesResp.value_fee:type_name -> aggregator.ValueFee
+	91,  // 125: aggregator.EstimateFeesResp.discounts:type_name -> aggregator.FeeDiscount
+	147, // 126: aggregator.FixedTimeTrigger.Output.data:type_name -> google.protobuf.Value
+	147, // 127: aggregator.CronTrigger.Output.data:type_name -> google.protobuf.Value
+	147, // 128: aggregator.BlockTrigger.Output.data:type_name -> google.protobuf.Value
+	147, // 129: aggregator.EventTrigger.Query.contract_abi:type_name -> google.protobuf.Value
+	93,  // 130: aggregator.EventTrigger.Query.conditions:type_name -> aggregator.EventCondition
+	102, // 131: aggregator.EventTrigger.Query.method_calls:type_name -> aggregator.EventTrigger.MethodCall
+	101, // 132: aggregator.EventTrigger.Config.queries:type_name -> aggregator.EventTrigger.Query
+	147, // 133: aggregator.EventTrigger.Output.data:type_name -> google.protobuf.Value
+	147, // 134: aggregator.ManualTrigger.Config.data:type_name -> google.protobuf.Value
+	107, // 135: aggregator.ManualTrigger.Config.headers:type_name -> aggregator.ManualTrigger.Config.HeadersEntry
+	108, // 136: aggregator.ManualTrigger.Config.pathParams:type_name -> aggregator.ManualTrigger.Config.PathParamsEntry
+	4,   // 137: aggregator.ManualTrigger.Config.lang:type_name -> aggregator.Lang
+	147, // 138: aggregator.ManualTrigger.Output.data:type_name -> google.protobuf.Value
+	147, // 139: aggregator.ETHTransferNode.Output.data:type_name -> google.protobuf.Value
+	147, // 140: aggregator.ContractWriteNode.Config.contract_abi:type_name -> google.protobuf.Value
+	112, // 141: aggregator.ContractWriteNode.Config.method_calls:type_name -> aggregator.ContractWriteNode.MethodCall
+	147, // 142: aggregator.ContractWriteNode.Output.data:type_name -> google.protobuf.Value
+	147, // 143: aggregator.ContractWriteNode.MethodResult.method_abi:type_name -> google.protobuf.Value
+	147, // 144: aggregator.ContractWriteNode.MethodResult.receipt:type_name -> google.protobuf.Value
+	147, // 145: aggregator.ContractWriteNode.MethodResult.value:type_name -> google.protobuf.Value
+	5,   // 146: aggregator.ContractWriteNode.MethodResult.error_code:type_name -> aggregator.ErrorCode
+	148, // 147: aggregator.ContractWriteNode.MethodResult.error_details:type_name -> google.protobuf.Struct
+	147, // 148: aggregator.ContractReadNode.Config.contract_abi:type_name -> google.protobuf.Value
+	115, // 149: aggregator.ContractReadNode.Config.method_calls:type_name -> aggregator.ContractReadNode.MethodCall
+	119, // 150: aggregator.ContractReadNode.MethodResult.data:type_name -> aggregator.ContractReadNode.MethodResult.StructuredField
+	147, // 151: aggregator.ContractReadNode.Output.data:type_name -> google.protobuf.Value
+	122, // 152: aggregator.GraphQLQueryNode.Config.variables:type_name -> aggregator.GraphQLQueryNode.Config.VariablesEntry
+	147, // 153: aggregator.GraphQLQueryNode.Output.data:type_name -> google.protobuf.Value
+	125, // 154: aggregator.RestAPINode.Config.headers:type_name -> aggregator.RestAPINode.Config.HeadersEntry
+	147, // 155: aggregator.RestAPINode.Config.options:type_name -> google.protobuf.Value
+	147, // 156: aggregator.RestAPINode.Output.data:type_name -> google.protobuf.Value
+	4,   // 157: aggregator.CustomCodeNode.Config.lang:type_name -> aggregator.Lang
+	147, // 158: aggregator.CustomCodeNode.Output.data:type_name -> google.protobuf.Value
+	147, // 159: aggregator.BalanceNode.Output.data:type_name -> google.protobuf.Value
+	103, // 160: aggregator.AwaitNode.Config.chain_event:type_name -> aggregator.EventTrigger.Config
+	147, // 161: aggregator.AwaitNode.Output.data:type_name -> google.protobuf.Value
+	132, // 162: aggregator.BranchNode.Config.conditions:type_name -> aggregator.BranchNode.Condition
+	147, // 163: aggregator.BranchNode.Output.data:type_name -> google.protobuf.Value
+	147, // 164: aggregator.FilterNode.Output.data:type_name -> google.protobuf.Value
+	3,   // 165: aggregator.LoopNode.Config.execution_mode:type_name -> aggregator.ExecutionMode
+	147, // 166: aggregator.LoopNode.Output.data:type_name -> google.protobuf.Value
+	5,   // 167: aggregator.Execution.Step.error_code:type_name -> aggregator.ErrorCode
+	148, // 168: aggregator.Execution.Step.error_details:type_name -> google.protobuf.Struct
+	147, // 169: aggregator.Execution.Step.config:type_name -> google.protobuf.Value
+	147, // 170: aggregator.Execution.Step.metadata:type_name -> google.protobuf.Value
+	147, // 171: aggregator.Execution.Step.execution_context:type_name -> google.protobuf.Value
+	100, // 172: aggregator.Execution.Step.block_trigger:type_name -> aggregator.BlockTrigger.Output
+	96,  // 173: aggregator.Execution.Step.fixed_time_trigger:type_name -> aggregator.FixedTimeTrigger.Output
+	98,  // 174: aggregator.Execution.Step.cron_trigger:type_name -> aggregator.CronTrigger.Output
+	104, // 175: aggregator.Execution.Step.event_trigger:type_name -> aggregator.EventTrigger.Output
+	106, // 176: aggregator.Execution.Step.manual_trigger:type_name -> aggregator.ManualTrigger.Output
+	110, // 177: aggregator.Execution.Step.eth_transfer:type_name -> aggregator.ETHTransferNode.Output
+	121, // 178: aggregator.Execution.Step.graphql:type_name -> aggregator.GraphQLQueryNode.Output
+	118, // 179: aggregator.Execution.Step.contract_read:type_name -> aggregator.ContractReadNode.Output
+	113, // 180: aggregator.Execution.Step.contract_write:type_name -> aggregator.ContractWriteNode.Output
+	127, // 181: aggregator.Execution.Step.custom_code:type_name -> aggregator.CustomCodeNode.Output
+	124, // 182: aggregator.Execution.Step.rest_api:type_name -> aggregator.RestAPINode.Output
+	134, // 183: aggregator.Execution.Step.branch:type_name -> aggregator.BranchNode.Output
+	136, // 184: aggregator.Execution.Step.filter:type_name -> aggregator.FilterNode.Output
+	138, // 185: aggregator.Execution.Step.loop:type_name -> aggregator.LoopNode.Output
+	129, // 186: aggregator.Execution.Step.balance:type_name -> aggregator.BalanceNode.Output
+	147, // 187: aggregator.Task.InputVariablesEntry.value:type_name -> google.protobuf.Value
+	147, // 188: aggregator.CreateTaskReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
+	147, // 189: aggregator.TriggerTaskReq.TriggerInputEntry.value:type_name -> google.protobuf.Value
+	147, // 190: aggregator.RunNodeWithInputsReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
+	147, // 191: aggregator.RunTriggerReq.TriggerInputEntry.value:type_name -> google.protobuf.Value
+	147, // 192: aggregator.SimulateTaskReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
+	147, // 193: aggregator.EstimateFeesReq.InputVariablesEntry.value:type_name -> google.protobuf.Value
+	194, // [194:194] is the sub-list for method output_type
+	194, // [194:194] is the sub-list for method input_type
+	194, // [194:194] is the sub-list for extension type_name
+	194, // [194:194] is the sub-list for extension extendee
+	0,   // [0:194] is the sub-list for field type_name
 }
 
 func init() { file_avs_proto_init() }
@@ -11588,6 +11618,7 @@ func file_avs_proto_init() {
 		(*RunTriggerResp_EventTrigger)(nil),
 		(*RunTriggerResp_ManualTrigger)(nil),
 	}
+	file_avs_proto_msgTypes[81].OneofWrappers = []any{}
 	file_avs_proto_msgTypes[92].OneofWrappers = []any{}
 	file_avs_proto_msgTypes[93].OneofWrappers = []any{}
 	file_avs_proto_msgTypes[94].OneofWrappers = []any{}

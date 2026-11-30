@@ -350,7 +350,6 @@ const (
 
 // Defines values for ValueFeeClassificationMethod.
 const (
-	Llm       ValueFeeClassificationMethod = "llm"
 	RuleBased ValueFeeClassificationMethod = "ruleBased"
 )
 
@@ -2892,10 +2891,17 @@ type UserOpStatusResponseExecutionStatus string
 
 // ValueFee defines model for ValueFee.
 type ValueFee struct {
+	ChargeAmount         *Fee                          `json:"chargeAmount,omitempty"`
 	ClassificationMethod *ValueFeeClassificationMethod `json:"classificationMethod,omitempty"`
 	Confidence           *float32                      `json:"confidence,omitempty"`
-	Fee                  Fee                           `json:"fee"`
-	Reason               *string                       `json:"reason,omitempty"`
+
+	// Enabled Whether value-fee billing applies to the workflow.
+	Enabled *bool `json:"enabled,omitempty"`
+	Fee     Fee   `json:"fee"`
+
+	// MatchedRule Stable identifier for the matching tier rule.
+	MatchedRule *string `json:"matchedRule,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
 
 	// Tier Pricing group for value-capture fees.
 	Tier ExecutionTier `json:"tier"`

@@ -104,8 +104,8 @@ func TestSimulateTask_ValueFeeMatchesWorkflowDefinition(t *testing.T) {
 	db := testutil.TestMustDB()
 	defer storage.Destroy(db.(*storage.BadgerStorage))
 
-	cfg := testutil.GetAggregatorConfig()
-	engine := New(db, cfg, nil, testutil.GetLogger())
+	engine := deployCheckEngine(db)
+	engine.logger = testutil.GetLogger()
 	user := testutil.TestUser1()
 
 	execution, err := engine.SimulateWorkflow(user, trigger, nodes, edges, map[string]interface{}{
@@ -121,10 +121,12 @@ func TestSimulateTask_ValueFeeMatchesWorkflowDefinition(t *testing.T) {
 	// The classifier must look at the workflow definition, not at runtime gas.
 	// Even though the loop runs under simulation (no real gas metered), the
 	// presence of a contractWrite runner means this workflow IS on-chain in
-	// production and must be Tier 1 / 0.03%.
+	// production and matches the default on-chain rule.
 	assert.Equal(t, avsproto.ExecutionTier_EXECUTION_TIER_1, execution.ValueFee.Tier,
 		"loop(contractWrite) workflow must be Tier 1 in simulation, matching production")
-	assert.Equal(t, "0.03", execution.ValueFee.Fee.Amount)
+	assert.Equal(t, "0", execution.ValueFee.Fee.Amount)
+	assert.False(t, execution.ValueFee.GetEnabled())
+	assert.Equal(t, "default_on_chain_execution", execution.ValueFee.GetMatchedRule())
 	assert.Equal(t, "PERCENTAGE", execution.ValueFee.Fee.Unit)
 	assert.NotEqual(t, "Workflow has no on-chain execution nodes", execution.ValueFee.Reason,
 		"must not report off-chain reason for a workflow whose loop runs contractWrite")
@@ -167,12 +169,12 @@ func TestSimulateTask_ValueFeeOffChainOnly(t *testing.T) {
 	db := testutil.TestMustDB()
 	defer storage.Destroy(db.(*storage.BadgerStorage))
 
-	cfg := testutil.GetAggregatorConfig()
-	engine := New(db, cfg, nil, testutil.GetLogger())
+	engine := deployCheckEngine(db)
+	engine.logger = testutil.GetLogger()
 	user := testutil.TestUser1()
 
 	execution, err := engine.SimulateWorkflow(user, trigger, nodes, edges, map[string]interface{}{
-		"settings": map[string]interface{}{"name": "Off-chain only", "runner": "0x6cF121b8783Ae78A30A46DD4Ae1609E436422C26"},
+		"settings": map[string]interface{}{"name": "Off-chain only", "runner": user.SmartAccountAddress.Hex()},
 	})
 	require.NoError(t, err)
 	require.NotNil(t, execution.ValueFee)

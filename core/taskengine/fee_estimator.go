@@ -13,6 +13,7 @@ import (
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"google.golang.org/protobuf/proto"
 )
 
 // FeeEstimator handles comprehensive fee estimation for workflows.
@@ -563,30 +564,8 @@ func hasOnChainNodes(nodes []*avsproto.TaskNode) bool {
 	return false
 }
 
-// V1: rule-based, defaults to Tier 1 if workflow has on-chain nodes, UNSPECIFIED otherwise.
-// V2: LLM-based classification analyzing workflow purpose and node composition.
 func (fe *FeeEstimator) classifyWorkflowValue(req *avsproto.EstimateFeesReq) *avsproto.ValueFee {
-	if !hasOnChainNodes(req.Nodes) {
-		return &avsproto.ValueFee{
-			Fee:                  &avsproto.Fee{Amount: "0", Unit: "PERCENTAGE"},
-			Tier:                 avsproto.ExecutionTier_EXECUTION_TIER_UNSPECIFIED,
-			ValueBase:            "",
-			ClassificationMethod: ClassificationMethodRuleBased,
-			Confidence:           1.0,
-			Reason:               "Workflow has no on-chain execution nodes — no value-capture fee",
-		}
-	}
-
-	// V1: all workflows with on-chain nodes default to Tier 1
-	// V2: LLM will analyze workflow purpose (e.g., AAVE repay → Tier 3)
-	return &avsproto.ValueFee{
-		Fee:                  &avsproto.Fee{Amount: fmt.Sprintf("%.2f", fe.feeRates.Tier1FeePercentage), Unit: "PERCENTAGE"},
-		Tier:                 avsproto.ExecutionTier_EXECUTION_TIER_1,
-		ValueBase:            "input_token_value",
-		ClassificationMethod: ClassificationMethodRuleBased,
-		Confidence:           1.0,
-		Reason:               "V1 default: workflow contains on-chain execution nodes",
-	}
+	return buildValueFee(req.GetNodes())
 }
 
 // generateWarnings generates warnings about fee estimation accuracy
@@ -675,27 +654,23 @@ func buildExecutionFee(feeRatesConfig *config.FeeRatesConfig) *avsproto.Fee {
 // Classification is based on the workflow definition (nodes), not on runtime
 // gas presence — otherwise simulation runs (Tenderly, no real gas) would be
 // classified differently from production runs of the same workflow.
-func buildValueFee(nodes []*avsproto.TaskNode, feeRatesConfig *config.FeeRatesConfig) *avsproto.ValueFee {
-	rates := convertFeeRatesConfig(feeRatesConfig)
-
-	if !hasOnChainNodes(nodes) {
-		return &avsproto.ValueFee{
-			Fee:                  &avsproto.Fee{Amount: "0", Unit: "PERCENTAGE"},
-			Tier:                 avsproto.ExecutionTier_EXECUTION_TIER_UNSPECIFIED,
-			ClassificationMethod: ClassificationMethodRuleBased,
-			Confidence:           1.0,
-			Reason:               "Workflow has no on-chain execution nodes",
-		}
-	}
-
-	return &avsproto.ValueFee{
-		Fee:                  &avsproto.Fee{Amount: fmt.Sprintf("%.2f", rates.Tier1FeePercentage), Unit: "PERCENTAGE"},
-		Tier:                 avsproto.ExecutionTier_EXECUTION_TIER_1,
-		ValueBase:            "input_token_value",
+func buildValueFee(nodes []*avsproto.TaskNode) *avsproto.ValueFee {
+	fee := &avsproto.ValueFee{
+		Fee:                  &avsproto.Fee{Amount: "0", Unit: "PERCENTAGE"},
+		ChargeAmount:         &avsproto.Fee{Amount: "0", Unit: "WEI"},
+		Enabled:              proto.Bool(false),
 		ClassificationMethod: ClassificationMethodRuleBased,
-		Confidence:           1.0,
-		Reason:               "V1 default: workflow contains on-chain execution nodes",
+		Confidence:           1,
+		MatchedRule:          "no_on_chain_execution",
+		Reason:               "Workflow has no on-chain execution nodes",
 	}
+	if hasOnChainNodes(nodes) {
+		fee.Tier = avsproto.ExecutionTier_EXECUTION_TIER_1
+		fee.MatchedRule = "default_on_chain_execution"
+		fee.ValueBase = "input_token_value"
+		fee.Reason = "On-chain execution defaults to tier 1. Value-fee billing is disabled."
+	}
+	return fee
 }
 
 // buildCOGSFromSteps converts per-step gas data from execution logs into NodeCOGS entries.

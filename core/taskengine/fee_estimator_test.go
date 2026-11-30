@@ -11,6 +11,7 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/core/testutil"
 	avsproto "github.com/AvaProtocol/EigenLayer-AVS/protobuf"
 	sdklogging "github.com/Layr-Labs/eigensdk-go/logging"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -159,11 +160,17 @@ func TestBuildValueFee_ClassifiesByDefinitionNotGas(t *testing.T) {
 		}}},
 	}
 
-	vf := buildValueFee(splitterNodes, nil)
+	vf := buildValueFee(splitterNodes)
 	require.NotNil(t, vf)
 	assert.Equal(t, avsproto.ExecutionTier_EXECUTION_TIER_1, vf.Tier,
 		"loop(contractWrite) workflow must be Tier 1 even when simulation reports zero gas")
-	assert.Equal(t, "0.03", vf.Fee.Amount)
+	require.NotNil(t, vf.Enabled)
+	assert.False(t, vf.GetEnabled())
+	assert.Equal(t, "default_on_chain_execution", vf.MatchedRule)
+	require.NotNil(t, vf.ChargeAmount)
+	assert.Equal(t, "0", vf.ChargeAmount.Amount)
+	assert.Equal(t, "WEI", vf.ChargeAmount.Unit)
+	assert.Equal(t, "0", vf.Fee.Amount)
 	assert.Equal(t, "PERCENTAGE", vf.Fee.Unit)
 
 	// Pure off-chain workflow stays UNSPECIFIED / 0%.
@@ -171,15 +178,16 @@ func TestBuildValueFee_ClassifiesByDefinitionNotGas(t *testing.T) {
 		{TaskType: &avsproto.TaskNode_CustomCode{CustomCode: &avsproto.CustomCodeNode{}}},
 		{TaskType: &avsproto.TaskNode_RestApi{RestApi: &avsproto.RestAPINode{}}},
 	}
-	vfOff := buildValueFee(offChainNodes, nil)
+	vfOff := buildValueFee(offChainNodes)
 	assert.Equal(t, avsproto.ExecutionTier_EXECUTION_TIER_UNSPECIFIED, vfOff.Tier)
 	assert.Equal(t, "0", vfOff.Fee.Amount)
+	assert.Equal(t, "no_on_chain_execution", vfOff.MatchedRule)
 
 	// Direct contractWrite (no loop) classifies as on-chain.
 	directNodes := []*avsproto.TaskNode{
 		{TaskType: &avsproto.TaskNode_ContractWrite{ContractWrite: &avsproto.ContractWriteNode{}}},
 	}
-	vfDirect := buildValueFee(directNodes, nil)
+	vfDirect := buildValueFee(directNodes)
 	assert.Equal(t, avsproto.ExecutionTier_EXECUTION_TIER_1, vfDirect.Tier)
 }
 
@@ -213,14 +221,7 @@ func TestConvertFeeRatesConfig(t *testing.T) {
 }
 
 func TestClassifyWorkflowValue_WithOnChainNodes(t *testing.T) {
-	logger, err := sdklogging.NewZapLogger(sdklogging.Development)
-	require.NoError(t, err)
-
-	smartWalletConfig := testutil.GetTestSmartWalletConfig()
-	ethClient := testutil.GetRpcClient()
-	defer ethClient.Close()
-
-	feeEstimator := NewFeeEstimator(logger, ethClient, nil, smartWalletConfig, &mockPriceService{})
+	feeEstimator := &FeeEstimator{}
 
 	req := &avsproto.EstimateFeesReq{
 		Nodes: []*avsproto.TaskNode{
@@ -233,7 +234,7 @@ func TestClassifyWorkflowValue_WithOnChainNodes(t *testing.T) {
 
 	assert.Equal(t, avsproto.ExecutionTier_EXECUTION_TIER_1, valueFee.Tier)
 	require.NotNil(t, valueFee.Fee)
-	assert.Equal(t, "0.03", valueFee.Fee.Amount)
+	assert.Equal(t, "0", valueFee.Fee.Amount)
 	assert.Equal(t, "PERCENTAGE", valueFee.Fee.Unit)
 	assert.Equal(t, "input_token_value", valueFee.ValueBase)
 	assert.Equal(t, ClassificationMethodRuleBased, valueFee.ClassificationMethod)
@@ -241,14 +242,7 @@ func TestClassifyWorkflowValue_WithOnChainNodes(t *testing.T) {
 }
 
 func TestClassifyWorkflowValue_NoOnChainNodes(t *testing.T) {
-	logger, err := sdklogging.NewZapLogger(sdklogging.Development)
-	require.NoError(t, err)
-
-	smartWalletConfig := testutil.GetTestSmartWalletConfig()
-	ethClient := testutil.GetRpcClient()
-	defer ethClient.Close()
-
-	feeEstimator := NewFeeEstimator(logger, ethClient, nil, smartWalletConfig, &mockPriceService{})
+	feeEstimator := &FeeEstimator{}
 
 	req := &avsproto.EstimateFeesReq{
 		Nodes: []*avsproto.TaskNode{
@@ -334,10 +328,6 @@ func TestCustomConfig_AffectsAllFees(t *testing.T) {
 	logger, err := sdklogging.NewZapLogger(sdklogging.Development)
 	require.NoError(t, err)
 
-	smartWalletConfig := testutil.GetTestSmartWalletConfig()
-	ethClient := testutil.GetRpcClient()
-	defer ethClient.Close()
-
 	customConfig := &config.FeeRatesConfig{
 		ExecutionFeeUSD:    0.05,
 		Tier1FeePercentage: 0.10,
@@ -345,30 +335,34 @@ func TestCustomConfig_AffectsAllFees(t *testing.T) {
 		Tier3FeePercentage: 0.50,
 	}
 
-	feeEstimator := NewFeeEstimatorWithConfig(logger, ethClient, nil, smartWalletConfig, &mockPriceService{}, customConfig)
+	feeEstimator := NewFeeEstimatorWithConfig(logger, nil, nil, nil, &mockPriceService{}, customConfig)
 
 	// Verify execution fee uses custom rate
 	assert.Equal(t, 0.05, feeEstimator.feeRates.ExecutionFeeUSD)
 
-	// Verify value fee uses custom tier rate
+	// A configured tier rate alone does not enable collection.
 	req := &avsproto.EstimateFeesReq{
 		Nodes: []*avsproto.TaskNode{
 			{Id: "w1", TaskType: &avsproto.TaskNode_ContractWrite{ContractWrite: &avsproto.ContractWriteNode{}}},
 		},
 	}
 	valueFee := feeEstimator.classifyWorkflowValue(req)
-	assert.Equal(t, "0.10", valueFee.Fee.Amount, "Should use custom Tier 1 rate")
+	assert.Equal(t, "0", valueFee.Fee.Amount, "a configured tier rate cannot enable billing")
+}
+
+type estimateFeeTestChain struct{ stubCreationChainReader }
+
+func (estimateFeeTestChain) ChainID(context.Context) (int64, error) { return skillSepolia, nil }
+func (estimateFeeTestChain) CodeAt(context.Context, common.Address) ([]byte, error) {
+	return []byte{1}, nil
 }
 
 func TestEstimateFeesResp_Format(t *testing.T) {
 	logger, err := sdklogging.NewZapLogger(sdklogging.Development)
 	require.NoError(t, err)
 
-	smartWalletConfig := testutil.GetTestSmartWalletConfig()
-	ethClient := testutil.GetRpcClient()
-	defer ethClient.Close()
-
-	feeEstimator := NewFeeEstimator(logger, ethClient, nil, smartWalletConfig, &mockPriceService{})
+	chain := &estimateFeeTestChain{stubCreationChainReader{gasPrice: big.NewInt(1000000000)}}
+	feeEstimator := NewFeeEstimatorWithChainReader(logger, chain, nil, nil, &mockPriceService{}, nil)
 
 	req := &avsproto.EstimateFeesReq{
 		Trigger: &avsproto.TaskTrigger{Type: avsproto.TriggerType_TRIGGER_TYPE_MANUAL},
@@ -415,8 +409,12 @@ func TestEstimateFeesResp_Format(t *testing.T) {
 	// value_fee uses Fee{amount: PERCENTAGE}
 	require.NotNil(t, resp.ValueFee)
 	assert.Equal(t, "PERCENTAGE", resp.ValueFee.Fee.Unit)
-	assert.Equal(t, "0.03", resp.ValueFee.Fee.Amount)
+	assert.Equal(t, "0", resp.ValueFee.Fee.Amount)
 	assert.Equal(t, "input_token_value", resp.ValueFee.ValueBase)
+	require.NotNil(t, resp.ValueFee.Enabled)
+	assert.False(t, resp.ValueFee.GetEnabled())
+	assert.Equal(t, "0", resp.ValueFee.GetChargeAmount().GetAmount())
+	assert.Equal(t, "default_on_chain_execution", resp.ValueFee.GetMatchedRule())
 
 	// discounts is empty array (not nil)
 	assert.NotNil(t, resp.Discounts)

@@ -1562,13 +1562,21 @@ components:
           description: 'What the percentage applies to (e.g., `input_token_value`).'
         classificationMethod:
           type: string
-          enum: [ruleBased, llm]
+          enum: [ruleBased]
         confidence:
           type: number
           format: float
           minimum: 0
           maximum: 1
         reason: { type: string }
+        enabled:
+          type: boolean
+          description: Whether value-fee billing applies to the workflow.
+        chargeAmount:
+          $ref: '#/components/schemas/Fee'
+        matchedRule:
+          type: string
+          description: Stable identifier for the matching tier rule.
 
     FeeDiscount:
       type: object
@@ -1682,7 +1690,7 @@ components:
           description: Per-node actual costs (gas, external API).
         valueFee:
           $ref: '#/components/schemas/ValueFee'
-          description: Value-capture fee charged (post-paid).
+          description: Effective value fee and the rule used to classify the workflow.
         summary: { $ref: '#/components/schemas/ExecutionSummary' }
         authorization:
           $ref: '#/components/schemas/SessionAuthorization'
