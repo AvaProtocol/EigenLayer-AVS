@@ -2227,7 +2227,9 @@ type SessionAuthorization struct {
 	// in `perRun`: a split, a batch ceiling, or a send whose amount
 	// the simulation did not show. A token listed here has no amount
 	// in `perRun`, even when some of its sends are fixed. The caller
-	// asks the owner for one.
+	// asks the owner for one when preparing a new limit. A known
+	// zero transfer or allowance reset is listed only when the
+	// token also needs a new cap. A covered reset needs no input.
 	PerRunUnsizedTokens *[]EthereumAddress `json:"perRunUnsizedTokens,omitempty"`
 
 	// PolicyId The runner's current usable grant, when there is one.

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AvaProtocol/EigenLayer-AVS/core/chainio/aa"
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
@@ -44,16 +45,38 @@ func TestAllowanceResetAsksForTheCapPreparationRequires(t *testing.T) {
 			require.NoError(t, err)
 			_, err = perms.HooksFor(7)
 			require.NoError(t, err)
-			existing := usableGrant("legacy", now.Add(time.Hour).UnixMilli(), perms.AllowedActions, perms.SpendCaps)
-			need := budgetNeedForTask(task, nil, chain, now)
-			require.Equal(t, AuthCovered, BuildAuthorization(existing, need, nil, SkillSchedule{Now: now, MaxExecution: 1}).Status)
+			// Exercise the same policy lookup and per-run serialization inputs
+			// for both an existing legacy grant and an active wallet budget.
+			owner := common.HexToAddress("0x51") // perRunVerdictOn's fixture owner
+			runner := *policy.Runner
+			withPolicy := func(current *model.SessionPolicy) *SessionAuthorization {
+				return perRunVerdictOn(t, func(engine *Engine) {
+					require.NoError(t, StoreSessionPolicy(engine.db, current))
+					engine.spendLimitCallerOverride = func(int64) (aa.ContractCaller, error) {
+						return &limitScript{erc20: rem.ERC20}, nil
+					}
+				}, skillWorkflow(task, runner), runner, 1, nil, chain)
+			}
 
+			existing := spPolicy("legacy", runner, 1, model.SessionPolicyActive)
+			existing.Owner = &owner
+			existing.AllowedActions, existing.ERC20SpendCaps = perms.AllowedActions, perms.SpendCaps
+			existing.ValidUntil = now.Add(time.Hour).UnixMilli()
+			covered := withPolicy(existing)
+			require.Equal(t, AuthCovered, covered.Status)
+			require.False(t, covered.Required.CapNeedsInput)
+			require.False(t, covered.PerRun.CapNeedsInput)
+			require.Empty(t, covered.PerRunUnsizedTokens)
+
+			policy.Owner, policy.SessionSigner = &owner, &spSigner
+			policy.Grant = existing.Grant
+			policy.Grant.AppliedAt = 1
 			policy.NativeSpendCap, policy.BudgetStartNative, rem.Native = nil, nil, nil
-			input := BudgetAuthorizationInput{Policy: policy, Remainder: rem, Need: need, Schedule: SkillSchedule{Now: now}}
-			budget := BuildBudgetAuthorization(input)
+			budget := withPolicy(policy)
 			require.Equal(t, AuthNotCovered, budget.Status)
 			require.True(t, budget.Required.CapNeedsInput)
 			require.Equal(t, []common.Address{weth}, budget.MissingTokens)
+			require.Equal(t, []common.Address{weth}, budget.PerRunUnsizedTokens)
 			add := PolicyAddition{AllowedActions: budget.Required.Actions, SpendCaps: budget.Required.Caps}
 			merge := BudgetMergeInput{Current: policy, Remainder: rem, ChainID: chain, Now: now, Addition: &add}
 			_, err = MergeBudgetPolicy(merge)
@@ -63,6 +86,44 @@ func TestAllowanceResetAsksForTheCapPreparationRequires(t *testing.T) {
 			require.NoError(t, err)
 			_, err = draft.Permissions.HooksFor(7)
 			require.NoError(t, err)
+
+			// Keeping a deposit selector on this token gives the merged policy a
+			// mixed target. Preparation can add the approve without a token cap.
+			mixed := *policy
+			mixed.AllowedActions = append([]model.AllowedAction{{Target: &weth, Selectors: []string{"0xd0e30db0"}}}, policy.AllowedActions...)
+			mixedVerdict := withPolicy(&mixed)
+			require.Equal(t, AuthNotCovered, mixedVerdict.Status) // approve is new
+			require.False(t, mixedVerdict.Required.CapNeedsInput)
+			require.Empty(t, mixedVerdict.PerRunUnsizedTokens)
+			mixedAdd := PolicyAddition{AllowedActions: mixedVerdict.Required.Actions, SpendCaps: mixedVerdict.Required.Caps}
+			_, err = MergeBudgetPolicy(BudgetMergeInput{Current: &mixed, Remainder: rem, ChainID: chain, Now: now, Addition: &mixedAdd})
+			require.NoError(t, err)
+
+			policy.AllowedActions = draft.Permissions.AllowedActions
+			policy.ERC20SpendCaps = draft.Permissions.SpendCaps
+			policy.BudgetStartAmounts = draft.StartAmounts
+			rem.ERC20[weth] = big.NewInt(1)
+			covered = withPolicy(policy)
+			require.Equal(t, AuthCovered, covered.Status)
+			require.False(t, covered.Required.CapNeedsInput)
+			require.False(t, covered.PerRun.CapNeedsInput)
+			require.Empty(t, covered.PerRunUnsizedTokens)
+
+			// A known wallet cap does not supply a missing workflow amount.
+			call.CallData = nil
+			call.MethodName, call.MethodParams = "approve", []string{payee.Hex(), "{{quote.data}}"}
+			require.Equal(t, []common.Address{weth}, withPolicy(policy).PerRunUnsizedTokens)
 		})
 	}
+}
+
+func TestZeroTransferRequiresACapForANewToken(t *testing.T) {
+	runner := common.HexToAddress("0x52")
+	node := perRunCallNode("transfer", skillUSDC, transferCalldata(testRouterAddr, big.NewInt(0)), skillSepolia)
+	task := perRunTask(node)
+	verdict := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, nil, skillSepolia)
+	require.Equal(t, AuthNoGrant, verdict.Status)
+	require.True(t, verdict.Required.CapNeedsInput)
+	require.Equal(t, []common.Address{common.HexToAddress(skillUSDC)}, verdict.PerRunUnsizedTokens)
+	require.Empty(t, verdict.PerRun.Caps)
 }

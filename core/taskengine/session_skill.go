@@ -1163,10 +1163,7 @@ func BuildAuthorization(policy *model.SessionPolicy, need *WorkflowNeed, report 
 	}
 	// Preparation requires a positive cap for every new transfer/approve-only
 	// target, even when its only call is an allowance reset worth zero.
-	for _, token := range uncappedSpendTokens(filled) {
-		if policy != nil && (!transferApproveOnly(token, policy.AllowedActions) || tokenCapAmount(policyCaps(policy), token) != nil) {
-			continue
-		}
+	if len(missingSpendCapTokens(filled, policy)) > 0 {
 		filled.CapNeedsInput = true
 	}
 	if priceErr := priceDraftNativeGas(filled, policy); priceErr != nil {
@@ -2433,7 +2430,7 @@ func fillObserved(need *WorkflowNeed, saw bool, planned []PlannedCall, tokenSpen
 	}
 	runs, known := remainingRuns(sched, sched.Crons)
 	if !known || runs <= 0 {
-		filled.CapNeedsInput = filled.CapNeedsInput || len(uncappedSpendTokens(&filled)) > 0
+		filled.CapNeedsInput = filled.CapNeedsInput || len(missingSpendCapTokens(&filled, nil)) > 0
 		return &filled
 	}
 	for token, perRun := range tokenSpend {
@@ -2498,16 +2495,29 @@ func observedSpendSelector(call PlannedCall) (string, bool) {
 	return "", false
 }
 
-// uncappedSpendTokens are the targets for which preparation will need an
-// owner-supplied cap. A zero-amount approval still authorizes the selector.
-func uncappedSpendTokens(need *WorkflowNeed) []common.Address {
+// missingSpendCapTokens lists actions that still require an owner-chosen
+// cap after accounting for the amounts derived and permissions carried.
+func missingSpendCapTokens(need *WorkflowNeed, policy *model.SessionPolicy) []common.Address {
 	var tokens []common.Address
 	for _, action := range need.Actions {
-		if action.Target != nil && transferApproveOnly(*action.Target, need.Actions) && capAmount(need, *action.Target) == nil {
+		if action.Target != nil && needsSpendCap(need, policy, *action.Target) {
 			tokens = append(tokens, *action.Target)
 		}
 	}
 	return tokens
+}
+
+func needsSpendCap(need *WorkflowNeed, policy *model.SessionPolicy, token common.Address) bool {
+	if !transferApproveOnly(token, need.Actions) || capAmount(need, token) != nil {
+		return false
+	}
+	if policy == nil {
+		return true
+	}
+	if tokenCapAmount(policyCaps(policy), token) != nil || !transferApproveOnly(token, policy.AllowedActions) {
+		return false
+	}
+	return !isWalletBudget(policy) || !budgetHasUnmeteredSpend(policy, token)
 }
 
 func capAmount(need *WorkflowNeed, token common.Address) *big.Int {
@@ -3133,11 +3143,6 @@ func completePerRun(filled, static *WorkflowNeed, sends []runSend) {
 			addCap(filled, asset.token, amount)
 		}
 	}
-	// A run can observe zero exactly, but a new grant or budget cannot use
-	// that as the cap for an otherwise unmetered approval.
-	for _, token := range uncappedSpendTokens(filled) {
-		unsized[token] = true
-	}
 	var tokens []common.Address
 	for token := range unsized {
 		removeCap(filled, token)
@@ -3156,7 +3161,7 @@ func completePerRun(filled, static *WorkflowNeed, sends []runSend) {
 
 // perRunUnsized lists the tokens one run sends without an amount, in
 // address order, and whether its ETH sent has none. completePerRun
-// decides both; this only reads them.
+// sizes the sends; withPerRun adds any new token caps the owner must choose.
 func perRunUnsized(need *WorkflowNeed) ([]common.Address, bool) {
 	if need == nil {
 		return nil, false
@@ -3201,9 +3206,15 @@ func (n *Engine) pricePerRunGas(perRun *WorkflowNeed, policy *model.SessionPolic
 }
 
 // withPerRun attaches one run's need to a verdict.
-func withPerRun(auth *SessionAuthorization, perRun *WorkflowNeed) *SessionAuthorization {
+func withPerRun(auth *SessionAuthorization, perRun *WorkflowNeed, policy *model.SessionPolicy) *SessionAuthorization {
 	if auth == nil || perRun == nil {
 		return auth
+	}
+	// Keep genuinely unknown amounts from completePerRun even for a covered
+	// token. A known zero needs owner input only to establish a new cap.
+	for _, token := range missingSpendCapTokens(perRun, policy) {
+		markUnsizedToken(perRun, token)
+		perRun.CapNeedsInput = true
 	}
 	auth.PerRun = perRun
 	auth.PerRunUnsizedTokens, auth.PerRunNativeUnsized = perRunUnsized(perRun)
@@ -3269,7 +3280,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 			policy, _, _, _, _, _, _, _, _ = report.snapshot()
 		}
 		n.pricePerRunGas(perRun, policy, perRunChain, nil)
-		auth.Result = withPerRun(BuildAuthorization(nil, nil, report, sched), perRun)
+		auth.Result = withPerRun(BuildAuthorization(nil, nil, report, sched), perRun, policy)
 		return
 	}
 	policyFor := func(chain int64) (*model.SessionPolicy, error) {
@@ -3316,7 +3327,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 			policy, err = policyFor(chain)
 		}
 		if err != nil {
-			auth.Result = withPerRun(&SessionAuthorization{Status: AuthNoGrant, Detail: err.Error(), Required: need}, perRun)
+			auth.Result = withPerRun(&SessionAuthorization{Status: AuthNoGrant, Detail: err.Error(), Required: need}, perRun, perRunPolicy)
 			return
 		}
 		var got *SessionAuthorization
@@ -3356,7 +3367,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 	if worst == nil {
 		worst = BuildAuthorization(nil, nil, report, sched)
 	}
-	auth.Result = withPerRun(worst, perRun)
+	auth.Result = withPerRun(worst, perRun, perRunPolicy)
 }
 
 func (n *Engine) sessionPolicyDeployCheckEnabled() bool {

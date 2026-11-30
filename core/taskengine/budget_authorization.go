@@ -106,7 +106,7 @@ func BuildBudgetAuthorization(in BudgetAuthorizationInput) *SessionAuthorization
 		}
 	}
 	for token := range missingTokens {
-		if transferApproveOnly(token, filled.Actions) && capAmount(filled, token) == nil {
+		if needsSpendCap(filled, policy, token) {
 			filled.CapNeedsInput = true
 		}
 		out.MissingTokens = append(out.MissingTokens, token)
