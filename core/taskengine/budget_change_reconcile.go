@@ -178,16 +178,16 @@ func (n *Engine) activateBudgetChange(updates map[string][]byte, winner *BudgetP
 func (n *Engine) releaseBudgetWithDroppedTasks(updates map[string][]byte, h *BudgetHold, p *BudgetPolicyPreparation) error {
 	n.workflowStatusMu.Lock()
 	defer n.workflowStatusMu.Unlock()
+	var deletes [][]byte
 	tasks, err := n.enabledTasksForRunnerMatching(p.Owner, p.Wallet, func(id string) bool {
 		return taskDropped(id, p.Intent.DropTaskIDs)
-	})
+	}, func(key []byte) { deletes = append(deletes, key) })
 	if err != nil {
 		return err
 	}
 	var dropped []string
-	var deletes [][]byte
 	for _, task := range tasks {
-		if !task.OwnedBy(p.Owner) || !strings.EqualFold(task.SmartWalletAddress, p.Wallet.Hex()) {
+		if !task.OwnedBy(p.Owner) || !strings.EqualFold(task.SmartWalletAddress, p.Wallet.Hex()) || !usesBudgetChain(task, p.ChainID) {
 			continue
 		}
 		deletes = append(deletes, WorkflowStorageKey(task.Id, task.Status))
@@ -216,7 +216,15 @@ func (n *Engine) releaseBudgetHold(updates map[string][]byte, h *BudgetHold, del
 	}
 	// Authority activation, all attempt states and hold release commit together.
 	// A failed commit cannot accidentally let session sends resume.
-	return atomicBudgetWrite(n.db, updates, deletes...)
+	if err := atomicBudgetWrite(n.db, updates, deletes...); err != nil {
+		return err
+	}
+	// Coalesce releases. Never run a resume while holding settlement locks.
+	select {
+	case n.wakeSweepRequested <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // An owner may consume the nonce directly. That settles the original hashes,

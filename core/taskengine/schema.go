@@ -213,11 +213,11 @@ func TaskExecutionPrefix(taskID string) []byte {
 }
 
 func TaskExecutionKey(t *model.Workflow, executionID string) []byte {
-	return []byte(fmt.Sprintf(
-		"history:%s:%s",
-		t.Id,
-		executionID,
-	))
+	return taskExecutionKeyByID(t.Id, executionID)
+}
+
+func taskExecutionKeyByID(taskID, executionID string) []byte {
+	return []byte(fmt.Sprintf("history:%s:%s", taskID, executionID))
 }
 
 // Chain-scoped storage key variants for gateway mode.

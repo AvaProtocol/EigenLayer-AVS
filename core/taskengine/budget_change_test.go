@@ -619,20 +619,24 @@ func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
 				seedEnabledSkillTask(t, f.n.db, owner, wallet, task.Task)
 				return task
 			}
-			dropped := seed(owner, wallet)
-			// The queued task was read as enabled before the receipt arrived.
-			dropped.Nodes = append(dropped.Nodes, &avsproto.TaskNode{
-				Id: "send", Name: "send", Type: avsproto.NodeType_NODE_TYPE_ETH_TRANSFER,
-				TaskType: &avsproto.TaskNode_EthTransfer{EthTransfer: &avsproto.ETHTransferNode{
-					Config: &avsproto.ETHTransferNode_Config{ChainId: testPolicyChain},
-				}},
-			})
-			seedEnabledSkillTask(t, f.n.db, owner, wallet, dropped.Task)
+			seedSend := func(chain int64) *model.Workflow {
+				task := seed(owner, wallet)
+				task.Nodes = append(task.Nodes, &avsproto.TaskNode{
+					Id: "send", Name: "send", Type: avsproto.NodeType_NODE_TYPE_ETH_TRANSFER,
+					TaskType: &avsproto.TaskNode_EthTransfer{EthTransfer: &avsproto.ETHTransferNode{
+						Config: &avsproto.ETHTransferNode_Config{ChainId: chain},
+					}},
+				})
+				seedEnabledSkillTask(t, f.n.db, owner, wallet, task.Task)
+				return task
+			}
+			dropped := seedSend(testPolicyChain)
 			kept := seed(owner, wallet)
+			otherChain := seedSend(testPolicyChain + 1)
 			otherOwner := seed(common.HexToAddress("0x01"), wallet)
 			otherWallet := seed(owner, common.HexToAddress("0x02"))
-			deleted := seed(owner, wallet)
-			f.in.DropTaskIDs = []string{strings.ToUpper(dropped.Id), deleted.Id, otherWallet.Id, otherOwner.Id}
+			deleted := seedSend(testPolicyChain)
+			f.in.DropTaskIDs = []string{strings.ToUpper(dropped.Id), deleted.Id, otherWallet.Id, otherOwner.Id, otherChain.Id, kept.Id}
 			p := f.prepare(t)
 			require.ElementsMatch(t, []string{deleted.Id, dropped.Id}, p.Intent.DropTaskIDs)
 			f.n.config.WalletBudgetSigningEnabled = true
@@ -655,7 +659,8 @@ func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
 			}
 			submit(p)
 			assertStatus(dropped, avsproto.TaskStatus_Enabled)
-			deleteEnabledSkillTask(t, f.n.db, deleted.Task)
+			// Simulate deletion interrupted after the workflow row was removed.
+			require.NoError(t, f.n.db.Delete(WorkflowStorageKey(deleted.Id, avsproto.TaskStatus_Enabled)))
 			f.n.tasks[dropped.Id] = dropped
 			f.n.trackSyncedTasks["operator"] = &operatorState{TaskID: map[string]bool{dropped.Id: true}}
 			if outcome == "cancelled" {
@@ -678,6 +683,7 @@ func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
 				require.Error(t, budgetHoldPresent(f.n.db, testPolicyChain, owner, wallet))
 				assertStatus(dropped, avsproto.TaskStatus_Enabled)
 				require.Contains(t, f.n.tasks, dropped.Id)
+				require.Empty(t, f.n.wakeSweepRequested, "a failed commit must not request resumption")
 				require.Empty(t, f.n.pendingNotifications["operator"])
 				// A stale queued task can itself discover that the budget went in.
 				executor := &WorkflowExecutor{engine: f.n, db: f.n.db}
@@ -692,7 +698,9 @@ func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
 				require.ErrorContains(t, err, "workflow is disabled")
 				// A run already finishing off-chain can still save its history.
 				history := TaskExecutionKey(dropped, model.GenerateID())
+				dropped.MaxExecution = 1
 				dropped.ExecutionCount++
+				dropped.SetCompleted(avsproto.TaskCompletionReason_TASK_COMPLETION_REASON_MAX_EXECUTIONS_REACHED)
 				require.NoError(t, executor.persistWorkflowRun(dropped, avsproto.TaskStatus_Enabled, map[string][]byte{string(history): []byte("finished")}))
 				value, err := f.n.db.GetKey(history)
 				require.NoError(t, err)
@@ -703,6 +711,10 @@ func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
 			require.NoError(t, budgetHoldPresent(f.n.db, testPolicyChain, owner, wallet))
 			if outcome == "active" {
 				assertStatus(dropped, avsproto.TaskStatus_Disabled)
+				row, err := f.n.GetWorkflowByID(dropped.Id)
+				require.NoError(t, err)
+				require.Positive(t, row.CompletedAt)
+				require.Equal(t, avsproto.TaskCompletionReason_TASK_COMPLETION_REASON_MAX_EXECUTIONS_REACHED, row.CompletionReason)
 				enabled, err := f.n.db.Exist(WorkflowStorageKey(dropped.Id, avsproto.TaskStatus_Enabled))
 				require.NoError(t, err)
 				require.False(t, enabled)
@@ -714,10 +726,14 @@ func TestBudgetSettlementPausesOnlyReviewedWorkflows(t *testing.T) {
 				require.Contains(t, f.n.tasks, dropped.Id)
 				require.Empty(t, f.n.pendingNotifications["operator"])
 			}
-			for _, unchanged := range []*model.Workflow{kept, otherOwner, otherWallet} {
+			for _, unchanged := range []*model.Workflow{kept, otherChain, otherOwner, otherWallet} {
 				assertStatus(unchanged, avsproto.TaskStatus_Enabled)
 			}
-			_, err := f.n.GetWorkflowByID(deleted.Id)
+			require.Len(t, f.n.wakeSweepRequested, 1, "wake retries are requested once the hold is durably released")
+			indexExists, err := f.n.db.Exist(TaskUserKey(deleted))
+			require.NoError(t, err)
+			require.Equal(t, outcome != "active", indexExists)
+			_, err = f.n.GetWorkflowByID(deleted.Id)
 			require.Error(t, err)
 		})
 	}
