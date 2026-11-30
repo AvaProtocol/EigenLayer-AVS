@@ -264,7 +264,7 @@ type VM struct {
 	// sessionGrantReport is set only for a simulate VM whose caller opted
 	// into authorizationMode=report. A nil report keeps grant misses as
 	// step failures, including on a real UserOp.
-	sessionGrantReport *SessionGrantReport
+	sessionGrantReport *simulationGrantReports
 
 	// Only the authenticated owner-prepare entry point supplies this collector.
 	// It captures the terminal write's resolved calls without executing them.
