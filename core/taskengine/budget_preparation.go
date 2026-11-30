@@ -159,7 +159,7 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 	if err != nil {
 		return nil, err
 	}
-	kept, dropped := tasksExceptDropped(workflowTasks(tasks), in.DropTaskIDs)
+	kept, dropped := budgetTasksExceptDropped(workflowTasks(tasks), in.DropTaskIDs, in.ChainID)
 	draft, err := MergeBudgetPolicy(BudgetMergeInput{Current: current, Remainder: &rem, Budget: in.Budget, Addition: in.Addition, Tasks: kept, ChainID: in.ChainID, Now: now})
 	if err != nil {
 		return nil, err

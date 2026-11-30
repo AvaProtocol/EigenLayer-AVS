@@ -4,6 +4,12 @@
 
 The release process follows a staged approach from development to production, with specific Docker image management for each stage, automated and manually triggered via GitHub Actions.
 
+## Rolling back gateway #946
+
+Before rolling back to a build from before #946, stop starting new workflows that can enter a chain-event Await. Keep the current gateway and operators processing events while saved matches and active resumes drain. After a graceful gateway shutdown, check a consistent Badger snapshot. Inspect the `wake:` records for a populated `matchedEvent` and the corresponding `history:<taskID>:<executionID>` records for a PENDING run with `waitReason` equal to `resuming a matched chain event`. Complete the rollback after both sets are empty. If runs still need recovery, keep a build that understands these records and let it settle them first.
+
+An older gateway ignores a saved event and can clear the wake of an interrupted resume while leaving its history PENDING. A restart on a compatible build marks an interrupted resume ERROR. Check its transaction history before starting another run. A matched event awaiting admission has a six-hour retry window from receipt. For records saved by the initial #946 build without a receipt timestamp, recovery uses the earlier of the original Await deadline and the first recovery scan as its starting point.
+
 ## Branch and Docker Image Alignment
 
 | Environment             | Github Branch   | Docker Image Repository      | Docker Tag Format                     | Managed By                                          | Trigger Condition                                        |

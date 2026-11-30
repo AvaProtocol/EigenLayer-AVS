@@ -10,8 +10,10 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	avsproto "github.com/AvaProtocol/EigenLayer-AVS/protobuf"
 	"github.com/dgraph-io/badger/v4"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // validateAwaitOperatorCoverage rejects, at create time, a chain-event Await whose
@@ -124,17 +126,23 @@ func (n *Engine) sweepWaits(ctx context.Context) {
 		return
 	}
 	now := time.Now().UnixMilli()
+	var workers errgroup.Group
+	workers.SetLimit(4)
 	for executionID, wake := range wakes {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if wake.MatchedEvent == nil && wake.TimeoutAt > now {
 			continue
 		}
-		if err := n.sweepWake(ctx, executionID, now); err != nil {
-			n.logger.Error("sweep wait", "execution_id", executionID, "error", err)
-		}
+		workers.Go(func() error {
+			if err := n.sweepWake(ctx, executionID, now); err != nil && ctx.Err() == nil {
+				n.logger.Error("sweep wait", "execution_id", executionID, "error", err)
+			}
+			return nil
+		})
 	}
+	_ = workers.Wait()
 }
 
 func (n *Engine) sweepWake(ctx context.Context, executionID string, now int64) error {
@@ -172,12 +180,13 @@ func (n *Engine) workflowForWake(taskID string) (*model.Workflow, error) {
 	return n.GetWorkflowByID(taskID)
 }
 
-// Caller owns the execution mutex. Only an unmatched wait enters the timeout path.
+// Caller owns the execution lock. Matched events have a separate admission deadline.
 func (n *Engine) settleWakeLocked(ctx context.Context, executionID string, wake *WakeSubscription) (*ExecutionState, error) {
-	task, err := n.workflowForWake(wake.TaskID)
-	if wake.MatchedEvent != nil && status.Code(err) == codes.Unavailable {
-		return &ExecutionState{Status: "wake_deferred", Message: "Matched event stored until the workflow can be read"}, nil
+	executor := NewExecutor(n.ResolveSmartWalletConfig(n.defaultChainID()), n.db, n.logger, n, n.priceService)
+	if wake.MatchedEvent != nil {
+		return executor.resumeMatchedEvent(ctx, executionID, wake)
 	}
+	task, err := n.workflowForWake(wake.TaskID)
 	if status.Code(err) == codes.NotFound {
 		_ = deleteCheckpoint(n.db, executionID)
 		_ = deleteWakeSubscription(n.db, executionID)
@@ -186,19 +195,6 @@ func (n *Engine) settleWakeLocked(ctx context.Context, executionID string, wake 
 	if err != nil {
 		return nil, err
 	}
-	executor := NewExecutor(n.ResolveSmartWalletConfig(n.defaultChainID()), n.db, n.logger, n, n.priceService)
-	if wake.MatchedEvent != nil {
-		signal := &Signal{ExecutionID: executionID, Kind: WakeChainEvent, Payload: wake.MatchedEvent.GetData()}
-		_, err := executor.advance(ctx, task, executionID, signal, true)
-		var hold *BudgetPolicyError
-		if errors.Is(err, ErrBudgetReadUnavailable) || (errors.As(err, &hold) && hold.Code == BudgetChangingCode) {
-			return &ExecutionState{Status: "wake_deferred", Message: "Matched event stored until the budget permits resumption"}, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		return &ExecutionState{Status: "wake_delivered", TaskStillEnabled: true, Message: "resumed execution " + executionID}, nil
-	}
 	if _, err := executor.ExpireWait(task, executionID); err != nil {
 		return nil, err
 	}
@@ -206,6 +202,100 @@ func (n *Engine) settleWakeLocked(ctx context.Context, executionID string, wake 
 		n.deregisterInternalTrigger(executionID)
 	}
 	return &ExecutionState{Status: "wake_expired"}, nil
+}
+
+// The retry window starts when the gateway receives the first matching log.
+const matchedEventRetryWindow = 6 * time.Hour
+
+var errMatchedEventExpired = errors.New("The chain event arrived, but this run could not resume within six hours. The remaining steps did not start.")
+
+// Caller holds the execution lock. Reading history by ID lets the gateway record
+// a deferral or expiry even when the workflow itself is temporarily unreadable.
+func (x *WorkflowExecutor) resumeMatchedEvent(ctx context.Context, id string, wake *WakeSubscription) (*ExecutionState, error) {
+	execution, err := x.loadExecutionForResume(wake.TaskID, id)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		_ = deleteCheckpoint(x.db, id)
+		_ = deleteWakeSubscription(x.db, id)
+		return &ExecutionState{Status: "not_found", Message: "execution no longer exists"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	finish := func(outcome avsproto.ExecutionStatus, reason, state string) (*ExecutionState, error) {
+		if _, err := x.finishWait(wake.TaskID, id, execution, outcome, reason); err != nil {
+			return nil, err
+		}
+		return &ExecutionState{Status: state, Message: reason}, nil
+	}
+	if execution.Status == avsproto.ExecutionStatus_EXECUTION_STATUS_PENDING && execution.WaitReason == resumingMatchedEvent {
+		return finish(avsproto.ExecutionStatus_EXECUTION_STATUS_ERROR,
+			"Gateway interrupted while resuming the matched event. Check transaction history before running again.", "wake_interrupted")
+	}
+	if execution.Status != avsproto.ExecutionStatus_EXECUTION_STATUS_WAITING {
+		_ = deleteCheckpoint(x.db, id)
+		_ = deleteWakeSubscription(x.db, id)
+		return &ExecutionState{Status: "wake_delivered"}, nil
+	}
+	if wake.MatchedAt == 0 {
+		// The first version of this record stored the log without a timestamp.
+		// Its original deadline and the first recovery scan are both upper bounds.
+		wake.MatchedAt = min(wake.TimeoutAt, time.Now().UnixMilli())
+		if err := persistWakeSubscription(x.db, id, wake); err != nil {
+			return nil, err
+		}
+	}
+	resumeBy := time.UnixMilli(wake.MatchedAt).Add(matchedEventRetryWindow)
+	if !time.Now().Before(resumeBy) {
+		return finish(avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, errMatchedEventExpired.Error(), "wake_expired")
+	}
+	ctx, cancel := context.WithDeadline(ctx, resumeBy)
+	defer cancel()
+	task, err := x.engine.workflowForWake(wake.TaskID)
+	switch status.Code(err) {
+	case codes.Unavailable:
+		return x.deferMatchedEvent(wake.TaskID, id, execution, "Chain event received. Waiting for the gateway to read the workflow.")
+	case codes.NotFound:
+		_ = deleteCheckpoint(x.db, id)
+		_ = deleteWakeSubscription(x.db, id)
+		return &ExecutionState{Status: "not_found", Message: "workflow no longer exists"}, nil
+	case codes.OK:
+	default:
+		return nil, err
+	}
+
+	signal := &Signal{ExecutionID: id, Kind: WakeChainEvent, Payload: wake.MatchedEvent.GetData()}
+	_, err = x.advance(ctx, task, id, signal, execution, resumeBy)
+	var hold *BudgetPolicyError
+	switch {
+	case err == nil:
+		return &ExecutionState{Status: "wake_delivered", TaskStillEnabled: true, Message: "resumed execution " + id}, nil
+	case errors.Is(err, errWorkflowDisabled):
+		if _, saveErr := x.finishWait(wake.TaskID, id, execution, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED,
+			"Workflow was paused before the matched event could resume this run."); saveErr != nil {
+			return nil, saveErr
+		}
+		return nil, err
+	case errors.Is(err, errMatchedEventExpired):
+		return finish(avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, err.Error(), "wake_expired")
+	case errors.Is(err, ErrBudgetReadUnavailable), errors.As(err, &hold) && hold.Code == BudgetChangingCode:
+		return x.deferMatchedEvent(wake.TaskID, id, execution, "Chain event received. Waiting for the wallet budget to allow this run to resume.")
+	default:
+		return nil, err
+	}
+}
+
+func (x *WorkflowExecutor) deferMatchedEvent(taskID, id string, execution *avsproto.Execution, reason string) (*ExecutionState, error) {
+	if execution.WaitReason != reason {
+		execution.WaitReason = reason
+		raw, err := protojson.Marshal(execution)
+		if err != nil {
+			return nil, err
+		}
+		if err := x.db.Set(taskExecutionKeyByID(taskID, id), raw); err != nil {
+			return nil, err
+		}
+	}
+	return &ExecutionState{Status: "wake_deferred", Message: reason}, nil
 }
 
 // internalTriggerPrefix namespaces the synthetic task IDs that stand in for a
@@ -303,6 +393,7 @@ func (n *Engine) deliverChainEventWake(executionID string, payload *avsproto.Not
 	if receivedAt > wake.TimeoutAt {
 		return nil, fmt.Errorf("the wait for execution %s has timed out", executionID)
 	}
+	wake.MatchedAt = receivedAt
 	wake.MatchedEvent = payload.GetEventTrigger()
 	if wake.MatchedEvent == nil {
 		wake.MatchedEvent = &avsproto.EventTrigger_Output{}

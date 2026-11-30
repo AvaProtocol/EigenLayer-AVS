@@ -978,12 +978,17 @@ func TestChainEventSurvivesBudgetHold(t *testing.T) {
 	state, err := notifyChainEvent(t, f.n, id, "first")
 	require.NoError(t, err)
 	require.Equal(t, "wake_deferred", state.Status)
+	require.Contains(t, readChainEventExecution(t, f.n, task, id).WaitReason, "wallet budget")
+	first, err := loadWakeSubscription(f.n.db, id)
+	require.NoError(t, err)
+	require.Positive(t, first.MatchedAt)
 	_, err = notifyChainEvent(t, f.n, id, "second")
 	require.NoError(t, err)
 
 	// The original deadline passes during a restart. No operator redelivers the log.
 	wake, err := loadWakeSubscription(f.n.db, id)
 	require.NoError(t, err)
+	require.Equal(t, first.MatchedAt, wake.MatchedAt, "a duplicate must not extend the retry window")
 	wake.TimeoutAt = time.Now().Add(-time.Minute).UnixMilli()
 	require.NoError(t, persistWakeSubscription(f.n.db, id, wake))
 	restarted := New(f.n.db, f.n.config, nil, f.n.logger)
@@ -1021,6 +1026,7 @@ func TestChainEventSurvivesWorkflowReadFailure(t *testing.T) {
 	state, err := notifyChainEvent(t, f.n, id, "one-off")
 	require.NoError(t, err)
 	require.Equal(t, "wake_deferred", state.Status)
+	require.Contains(t, readChainEventExecution(t, f.n, task, id).WaitReason, "read the workflow")
 	f.n.sweepWaits(context.Background())
 	f.n.db = db
 	f.n.sweepWaits(context.Background())
@@ -1055,6 +1061,7 @@ func TestChainEventAfterInterruptedResume(t *testing.T) {
 	wake, err := loadWakeSubscription(f.n.db, id)
 	require.NoError(t, err)
 	wake.MatchedEvent = &avsproto.EventTrigger_Output{}
+	wake.MatchedAt = time.Now().Add(-2 * matchedEventRetryWindow).UnixMilli()
 	require.NoError(t, persistWakeSubscription(f.n.db, id, wake))
 	record := readChainEventExecution(t, f.n, task, id)
 	record.Status = avsproto.ExecutionStatus_EXECUTION_STATUS_PENDING
@@ -1086,4 +1093,149 @@ func TestChainEventArrivingAfterDeadline(t *testing.T) {
 	require.Equal(t, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, result.Status)
 	require.Contains(t, result.Error, "timed out")
 	require.Len(t, result.Steps, 2)
+}
+
+func TestChainEventRetryWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		matchedAt, timeout time.Time
+	}{
+		{"expired match with an open Await deadline", time.Now().Add(-7 * time.Hour), time.Now().Add(24 * time.Hour)},
+		{"old match without a receipt timestamp", time.Time{}, time.Now().Add(-7 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBudgetPrepareFixture(t)
+			task, id := seedWaitingChainEvent(t, f)
+			wake, err := loadWakeSubscription(f.n.db, id)
+			require.NoError(t, err)
+			wake.MatchedEvent = &avsproto.EventTrigger_Output{}
+			if !tc.matchedAt.IsZero() {
+				wake.MatchedAt = tc.matchedAt.UnixMilli()
+			}
+			wake.TimeoutAt = tc.timeout.UnixMilli()
+			require.NoError(t, persistWakeSubscription(f.n.db, id, wake))
+			// Even a failed workflow read cannot extend an expired match.
+			f.n.db = unavailableWakeWorkflow{f.n.db, WorkflowStorageKey(task.Id, avsproto.TaskStatus_Enabled)}
+			f.n.sweepWaits(context.Background())
+			out := readChainEventExecution(t, f.n, task, id)
+			require.Equal(t, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, out.Status)
+			require.Contains(t, out.Error, "six hours")
+			require.Len(t, out.Steps, 2)
+			_, err = loadWakeSubscription(f.n.db, id)
+			require.ErrorIs(t, err, badger.ErrKeyNotFound)
+		})
+	}
+}
+
+// Observe the startup snapshot, then hold individual wake reads so a serial
+// sweep cannot pass this test even if map iteration order changes.
+type observedWakeReads struct {
+	storage.Storage
+	started chan struct{}
+	reading chan string
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *observedWakeReads) GetByPrefix(prefix []byte) ([]*storage.KeyValueItem, error) {
+	rows, err := s.Storage.GetByPrefix(prefix)
+	if string(prefix) == wakeSubscriptionPrefix {
+		s.once.Do(func() { close(s.started) })
+	}
+	return rows, err
+}
+
+func (s *observedWakeReads) GetKey(key []byte) ([]byte, error) {
+	if bytes.HasPrefix(key, []byte(wakeSubscriptionPrefix)) {
+		s.reading <- string(key)
+		<-s.release
+	}
+	return s.Storage.GetKey(key)
+}
+
+func TestWakeSweepRunsBetweenTicksAndDrainsConcurrentWork(t *testing.T) {
+	f := newBudgetPrepareFixture(t)
+	db := &observedWakeReads{Storage: f.n.db, started: make(chan struct{}), reading: make(chan string, 2), release: make(chan struct{})}
+	f.n.db = db
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go f.n.runMaintenanceLoop(ctx, done)
+	releaseReads := sync.OnceFunc(func() { close(db.release) })
+	t.Cleanup(func() { cancel(); releaseReads(); <-done })
+	select {
+	case <-db.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway did not scan persisted waits on startup")
+	}
+
+	ids := []string{"wake-a", "wake-b"}
+	require.NotSame(t, f.n.executionMutex(ids[0]), f.n.executionMutex(ids[1]))
+	for _, id := range ids {
+		require.NoError(t, persistWakeSubscription(f.n.db, id, &WakeSubscription{
+			Kind: WakeChainEvent, TaskID: "deleted", ChainEvent: chainEventConfig(testPolicyChain), TimeoutAt: 1,
+		}))
+	}
+	f.n.wakeSweepRequested <- struct{}{}
+	for range ids {
+		select {
+		case <-db.reading:
+		case <-time.After(5 * time.Second):
+			t.Fatal("independent wake did not start while the first was blocked")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+		t.Fatal("maintenance stopped while workers were using storage")
+	default:
+	}
+	releaseReads()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("maintenance did not drain after reads completed")
+	}
+}
+
+func TestChainEventExpiresDuringAdmission(t *testing.T) {
+	f := newBudgetPrepareFixture(t)
+	task, id := seedWaitingChainEvent(t, f)
+	// Keep the wallet's workflow lease occupied beyond the retry window.
+	release, err := f.n.budgetWorkflowLocks.acquire(context.Background(), budgetGateKey(f.in.ChainID, f.user.Address, f.in.Wallet))
+	require.NoError(t, err)
+	defer release()
+	wake, err := loadWakeSubscription(f.n.db, id)
+	require.NoError(t, err)
+	wake.MatchedEvent = &avsproto.EventTrigger_Output{}
+	wake.MatchedAt = time.Now().Add(-matchedEventRetryWindow + 200*time.Millisecond).UnixMilli()
+	require.NoError(t, persistWakeSubscription(f.n.db, id, wake))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	f.n.sweepWaits(ctx)
+	require.NoError(t, ctx.Err(), "admission must use the event deadline")
+	out := readChainEventExecution(t, f.n, task, id)
+	require.Equal(t, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, out.Status)
+	require.Contains(t, out.Error, "six hours")
+	require.Len(t, out.Steps, 2)
+}
+
+func TestChainEventRecoveryDatesLegacyMatchOnlyOnce(t *testing.T) {
+	f, p, _, sig := newBudgetChangeTest(t)
+	_, err := f.n.SubmitBudgetPolicyPreparation(context.Background(), f.user, p.Wallet, p.ChainID, p.ID, sig)
+	require.NoError(t, err)
+	_, id := seedWaitingChainEvent(t, f)
+	wake, err := loadWakeSubscription(f.n.db, id)
+	require.NoError(t, err)
+	wake.MatchedEvent = &avsproto.EventTrigger_Output{}
+	require.NoError(t, persistWakeSubscription(f.n.db, id, wake))
+	start := time.Now().UnixMilli()
+	f.n.sweepWaits(context.Background())
+	first, err := loadWakeSubscription(f.n.db, id)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, first.MatchedAt, start)
+	require.LessOrEqual(t, first.MatchedAt, time.Now().UnixMilli())
+	f.n.sweepWaits(context.Background())
+	again, err := loadWakeSubscription(f.n.db, id)
+	require.NoError(t, err)
+	require.Equal(t, first.MatchedAt, again.MatchedAt)
 }

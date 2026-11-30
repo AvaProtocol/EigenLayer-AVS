@@ -251,8 +251,9 @@ type Engine struct {
 	lock             *sync.Mutex
 	trackSyncedTasks map[string]*operatorState
 
-	maintenanceCancel context.CancelFunc
-	maintenanceDone   chan struct{}
+	maintenanceCancel  context.CancelFunc
+	maintenanceDone    chan struct{}
+	wakeSweepRequested chan struct{}
 
 	// executionRetentionCancel stops the execution-history sweep started in
 	// MustStart (execution_retention.go); executionRetentionDone closes once
@@ -378,6 +379,7 @@ func New(db storage.Storage, config *config.Config, queue *apqueue.Queue, logger
 		lock:                &sync.Mutex{},
 		tasks:               make(map[string]*model.Workflow),
 		trackSyncedTasks:    make(map[string]*operatorState),
+		wakeSweepRequested:  make(chan struct{}, 1),
 		operatorStreams:     make(map[string]avsproto.Node_SyncMessagesServer),
 		streamsMutex:        &sync.RWMutex{},
 		taskAssignments:     make(map[string]string),
@@ -1085,6 +1087,28 @@ func (n *Engine) MustStart() error {
 
 func (n *Engine) runMaintenanceLoop(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
+	wakesDone := make(chan struct{})
+	go func() {
+		defer close(wakesDone)
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			// Recover persisted matches promptly on startup. A committed budget
+			// release can also wake this loop between periodic recovery scans.
+			n.sweepWaits(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-n.wakeSweepRequested:
+			case <-ticker.C:
+			}
+		}
+	}()
+	defer func() { <-wakesDone }()
+	if n.config == nil || !n.config.IsGateway {
+		<-ctx.Done()
+		return
+	}
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -1092,10 +1116,7 @@ func (n *Engine) runMaintenanceLoop(ctx context.Context, done chan<- struct{}) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if n.config != nil && n.config.IsGateway {
-				n.scanOrphanedTasks()
-			}
-			n.sweepWaits(ctx)
+			n.scanOrphanedTasks()
 		}
 	}
 }

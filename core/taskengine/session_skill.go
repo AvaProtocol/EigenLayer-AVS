@@ -10,14 +10,18 @@ import (
 	"math"
 	"math/big"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dgraph-io/badger/v4"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
@@ -2788,11 +2792,25 @@ func combinedSpendShortfall(policy *model.SessionPolicy, tasks []runnerSpend) (i
 // merged grant does not include their spend, and submit must receive the
 // same ids or it refuses them as uncovered.
 func tasksExceptDropped(tasks []*avsproto.Task, drop []string) (kept []*avsproto.Task, dropped []string) {
+	return partitionDroppedTasks(tasks, func(task *avsproto.Task) bool { return taskDropped(task.GetId(), drop) })
+}
+
+func budgetTasksExceptDropped(tasks []*avsproto.Task, drop []string, chainID int64) (kept []*avsproto.Task, dropped []string) {
+	return partitionDroppedTasks(tasks, func(task *avsproto.Task) bool {
+		return taskDropped(task.GetId(), drop) && usesBudgetChain(&model.Workflow{Task: task}, chainID)
+	})
+}
+
+func usesBudgetChain(task *model.Workflow, chainID int64) bool {
+	return slices.Contains(billableExecutionChainIDs(task), chainID)
+}
+
+func partitionDroppedTasks(tasks []*avsproto.Task, shouldDrop func(*avsproto.Task) bool) (kept []*avsproto.Task, dropped []string) {
 	for _, task := range tasks {
 		if task == nil {
 			continue
 		}
-		if taskDropped(task.GetId(), drop) {
+		if shouldDrop(task) {
 			if id := strings.TrimSpace(task.GetId()); id != "" {
 				dropped = append(dropped, id)
 			}
@@ -2844,10 +2862,10 @@ func taskDropped(id string, drop []string) bool {
 // enabledTasksForRunner lists this owner and runner's task-index keys.
 // It does not scan the whole database.
 func (n *Engine) enabledTasksForRunner(owner, wallet common.Address) ([]*model.Workflow, error) {
-	return n.enabledTasksForRunnerMatching(owner, wallet, nil)
+	return n.enabledTasksForRunnerMatching(owner, wallet, nil, nil)
 }
 
-func (n *Engine) enabledTasksForRunnerMatching(owner, wallet common.Address, include func(string) bool) ([]*model.Workflow, error) {
+func (n *Engine) enabledTasksForRunnerMatching(owner, wallet common.Address, include func(string) bool, deletedIndex func([]byte)) ([]*model.Workflow, error) {
 	if n == nil || n.db == nil {
 		return nil, fmt.Errorf("storage unavailable")
 	}
@@ -2869,6 +2887,9 @@ func (n *Engine) enabledTasksForRunnerMatching(owner, wallet common.Address, inc
 			continue
 		}
 		statusValue, err := n.db.GetKey([]byte(key))
+		if deletedIndex != nil && errors.Is(err, badger.ErrKeyNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("task index %s: %w", key, err)
 		}
@@ -2880,6 +2901,19 @@ func (n *Engine) enabledTasksForRunnerMatching(owner, wallet common.Address, inc
 			continue
 		}
 		raw, err := n.db.GetKey(n.findTaskKey(parsed.TaskID, avsproto.TaskStatus_Enabled))
+		if deletedIndex != nil && errors.Is(err, badger.ErrKeyNotFound) {
+			// Settlement holds workflowStatusMu. Only remove an index if all
+			// status buckets confirm the workflow was deleted.
+			_, lookupErr := n.GetWorkflowByID(parsed.TaskID)
+			switch status.Code(lookupErr) {
+			case codes.NotFound:
+				deletedIndex([]byte(key))
+			case codes.OK:
+			default:
+				return nil, lookupErr
+			}
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("loading enabled task %s: %w", parsed.TaskID, err)
 		}

@@ -15,6 +15,12 @@ A workflow can now **pause mid-execution** and resume later, exactly-once, survi
 
 While paused, the execution has status **`EXECUTION_STATUS_WAITING`** (non-terminal). It resumes via `POST /executions/{id}:signal` (external-signal) or automatically when the operator sees the chain event.
 
+### Paused workflows and deferred events
+
+The gateway returns gRPC `FailedPrecondition` for an otherwise runnable manual trigger or an approval on a disabled workflow. Surface the pause reason to the caller. If a workflow reaches its execution limit after it was paused, its status stays `Disabled` and its completion timestamp and reason record the limit. The disabled status also protects any other outstanding approvals or events on that setup.
+
+When a chain event arrives during a temporary budget hold, the execution stays `WAITING`. Its `waitReason` says the event arrived and identifies the outstanding budget or workflow read. The gateway retries after settlement and on its five-minute sweep. If admission takes six hours from receipt, the run fails before starting its remaining steps.
+
 ---
 
 ## Step 0 — regenerate types (required, mechanical)

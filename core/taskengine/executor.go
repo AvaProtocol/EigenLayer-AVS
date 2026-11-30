@@ -960,13 +960,17 @@ func (x *WorkflowExecutor) DeliverSignal(task *model.Workflow, signal *Signal) (
 // Reconstructs node + trigger output vars from the checkpoint; faithful
 // reconstruction of arbitrary input variables is a follow-up.
 func (x *WorkflowExecutor) Advance(task *model.Workflow, executionID string, signal *Signal) (*avsproto.Execution, error) {
-	return x.advance(context.Background(), task, executionID, signal, false)
+	execution, err := x.loadExecutionForResume(task.Id, executionID)
+	if err != nil {
+		return nil, err
+	}
+	return x.advance(context.Background(), task, executionID, signal, execution, time.Time{})
 }
 
 const resumingMatchedEvent = "resuming a matched chain event"
 
-func (x *WorkflowExecutor) advance(ctx context.Context, task *model.Workflow, executionID string, signal *Signal, matchedEvent bool) (*avsproto.Execution, error) {
-	raw, err := x.db.GetKey(TaskExecutionKey(task, executionID))
+func (x *WorkflowExecutor) loadExecutionForResume(taskID, executionID string) (*avsproto.Execution, error) {
+	raw, err := x.db.GetKey(taskExecutionKeyByID(taskID, executionID))
 	if err != nil {
 		return nil, fmt.Errorf("load execution %s: %w", executionID, err)
 	}
@@ -974,15 +978,13 @@ func (x *WorkflowExecutor) advance(ctx context.Context, task *model.Workflow, ex
 	if err := protojson.Unmarshal(raw, execution); err != nil {
 		return nil, fmt.Errorf("unmarshal execution %s: %w", executionID, err)
 	}
+	return execution, nil
+}
+
+func (x *WorkflowExecutor) advance(ctx context.Context, task *model.Workflow, executionID string, signal *Signal, execution *avsproto.Execution, resumeBy time.Time) (*avsproto.Execution, error) {
 	// Only a WAITING execution resumes (exactly-once across a duplicate / post-restart
 	// signal). On the no-op path, still best-effort GC any orphaned durable state in
 	// case a prior finalize crashed between persisting the terminal record and cleanup.
-	if matchedEvent && execution.Status == avsproto.ExecutionStatus_EXECUTION_STATUS_PENDING && execution.WaitReason == resumingMatchedEvent {
-		// The previous process passed admission and may have made writes.
-		// Replaying that leg could repeat an on-chain transfer.
-		return x.finishWait(task, executionID, execution, avsproto.ExecutionStatus_EXECUTION_STATUS_ERROR,
-			"Gateway interrupted while resuming the matched event. Check transaction history before running again.")
-	}
 	if execution.Status != avsproto.ExecutionStatus_EXECUTION_STATUS_WAITING {
 		_ = deleteCheckpoint(x.db, executionID)
 		_ = deleteWakeSubscription(x.db, executionID)
@@ -993,13 +995,10 @@ func (x *WorkflowExecutor) advance(ctx context.Context, task *model.Workflow, ex
 	// paused workflow. Check admission before consuming its wake.
 	if x.engine != nil {
 		release, err := x.engine.budgetWorkflowLease(ctx, task)
-		if matchedEvent && errors.Is(err, errWorkflowDisabled) {
-			if _, saveErr := x.finishWait(task, executionID, execution, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED,
-				"Workflow was paused before the matched event could resume this run."); saveErr != nil {
-				return nil, saveErr
-			}
-		}
 		if err != nil {
+			if !resumeBy.IsZero() && !time.Now().Before(resumeBy) && !errors.Is(err, errWorkflowDisabled) {
+				return nil, errMatchedEventExpired
+			}
 			return nil, err
 		}
 		defer release()
@@ -1050,7 +1049,14 @@ func (x *WorkflowExecutor) advance(ctx context.Context, task *model.Workflow, ex
 
 	// Claim the persisted match only once setup and admission have succeeded.
 	// A crash after this write must not replay potentially executed steps.
-	if matchedEvent {
+	if !resumeBy.IsZero() {
+		// Admission or VM setup can itself outlast the event's retry window.
+		if !time.Now().Before(resumeBy) {
+			return nil, errMatchedEventExpired
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		execution.Status = avsproto.ExecutionStatus_EXECUTION_STATUS_PENDING
 		execution.WaitReason = resumingMatchedEvent
 		raw, err := protojson.Marshal(execution)
@@ -1059,6 +1065,10 @@ func (x *WorkflowExecutor) advance(ctx context.Context, task *model.Workflow, ex
 		}
 		if err := x.db.Set(TaskExecutionKey(task, executionID), raw); err != nil {
 			return nil, err
+		}
+		// A slow claim write also counts against the freshness window.
+		if !time.Now().Before(resumeBy) {
+			return nil, errMatchedEventExpired
 		}
 	}
 	runErr := vm.Run()
@@ -1131,10 +1141,10 @@ func (x *WorkflowExecutor) ExpireWait(task *model.Workflow, executionID string) 
 	if reason == "" {
 		reason = "await timed out before a wake arrived"
 	}
-	return x.finishWait(task, executionID, execution, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, reason)
+	return x.finishWait(task.Id, executionID, execution, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, reason)
 }
 
-func (x *WorkflowExecutor) finishWait(task *model.Workflow, executionID string, execution *avsproto.Execution, outcome avsproto.ExecutionStatus, reason string) (*avsproto.Execution, error) {
+func (x *WorkflowExecutor) finishWait(taskID, executionID string, execution *avsproto.Execution, outcome avsproto.ExecutionStatus, reason string) (*avsproto.Execution, error) {
 	execution.Status = outcome
 	execution.Error = reason
 	execution.EndAt = time.Now().UnixMilli()
@@ -1148,7 +1158,7 @@ func (x *WorkflowExecutor) finishWait(task *model.Workflow, executionID string, 
 	if err != nil {
 		return nil, fmt.Errorf("marshal terminal execution: %w", err)
 	}
-	if err := x.db.Set(TaskExecutionKey(task, executionID), execBytes); err != nil {
+	if err := x.db.Set(taskExecutionKeyByID(taskID, executionID), execBytes); err != nil {
 		return nil, fmt.Errorf("persist terminal execution: %w", err)
 	}
 	_ = deleteCheckpoint(x.db, executionID)

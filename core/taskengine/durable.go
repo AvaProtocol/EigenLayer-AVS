@@ -120,6 +120,7 @@ type WakeSubscription struct {
 	// The first matching log received before TimeoutAt. Once stored, the
 	// gateway owns delivery even if admission outlasts the original deadline.
 	MatchedEvent *avsproto.EventTrigger_Output `json:"matchedEvent,omitempty"`
+	MatchedAt    int64                         `json:"matchedAt,omitempty"` // Gateway receipt time in Unix milliseconds.
 
 	// External describes who/what may deliver the wake. Set iff Kind == WakeExternalSignal.
 	External *ExternalSignalSpec `json:"external,omitempty"`
@@ -332,12 +333,13 @@ type persistedWake struct {
 	TaskID       string              `json:"taskId"`
 	ChainEvent   json.RawMessage     `json:"chainEvent,omitempty"`
 	MatchedEvent json.RawMessage     `json:"matchedEvent,omitempty"`
+	MatchedAt    int64               `json:"matchedAt,omitempty"`
 	External     *ExternalSignalSpec `json:"external,omitempty"`
 	TimeoutAt    int64               `json:"timeoutAt"`
 }
 
 func marshalWake(sub *WakeSubscription) ([]byte, error) {
-	rec := persistedWake{Kind: sub.Kind, TaskID: sub.TaskID, External: sub.External, TimeoutAt: sub.TimeoutAt}
+	rec := persistedWake{Kind: sub.Kind, TaskID: sub.TaskID, External: sub.External, TimeoutAt: sub.TimeoutAt, MatchedAt: sub.MatchedAt}
 	if sub.ChainEvent != nil {
 		b, err := protojson.Marshal(sub.ChainEvent)
 		if err != nil {
@@ -360,7 +362,7 @@ func unmarshalWake(b []byte) (*WakeSubscription, error) {
 	if err := json.Unmarshal(b, &rec); err != nil {
 		return nil, err
 	}
-	sub := &WakeSubscription{Kind: rec.Kind, TaskID: rec.TaskID, External: rec.External, TimeoutAt: rec.TimeoutAt}
+	sub := &WakeSubscription{Kind: rec.Kind, TaskID: rec.TaskID, External: rec.External, TimeoutAt: rec.TimeoutAt, MatchedAt: rec.MatchedAt}
 	if len(rec.ChainEvent) > 0 {
 		cfg := &avsproto.EventTrigger_Config{}
 		if err := protojson.Unmarshal(rec.ChainEvent, cfg); err != nil {
