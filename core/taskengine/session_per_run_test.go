@@ -170,7 +170,7 @@ func TestSimulatePerRunMarksUnsizedAmounts(t *testing.T) {
 	})
 	require.Equal(t, []common.Address{common.HexToAddress(skillUSDC), common.HexToAddress(skillUSDT)}, tokens)
 	require.True(t, native)
-	require.Nil(t, withPerRun(nil, &WorkflowNeed{}))
+	require.Nil(t, withPerRun(nil, &WorkflowNeed{}, nil))
 }
 
 // perRunCallNode is node id calling contract with calldata on chain.
