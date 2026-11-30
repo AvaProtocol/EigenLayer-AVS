@@ -435,3 +435,19 @@ func TestBuildRequest_LoopNodeTokenMetadata_NoMetadataFallback(t *testing.T) {
 	assert.NotNil(t, req.TokenMetadata[strings.ToLower(usdcAddr)])
 	assert.NotNil(t, req.TokenMetadata[strings.ToLower(daiAddr)])
 }
+
+func TestBuildNotifyPayloadStepErrorCode(t *testing.T) {
+	vm := NewVM()
+	vm.vars["settings"] = map[string]interface{}{"name": "Sweep"}
+	vm.ExecutionLogs = []*avsproto.Execution_Step{
+		{Id: "trigger", Name: "trigger", Type: "manualTrigger", Success: true},
+		{Id: "send", Name: "send", Type: "ethTransfer", ErrorCode: avsproto.ErrorCode_USER_OP_CONFIRMATION_UNRESOLVED},
+	}
+	payload, err := (&ContextMemorySummarizer{}).BuildNotifyPayload(vm, "notify")
+	require.NoError(t, err)
+	steps := payload["steps"].([]interface{})
+	require.Len(t, steps, 2)
+	require.NotContains(t, steps[0], "errorCode")
+	require.NotContains(t, steps[1], "error")
+	require.Equal(t, "USER_OP_CONFIRMATION_UNRESOLVED", steps[1].(map[string]interface{})["errorCode"])
+}

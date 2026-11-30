@@ -281,7 +281,7 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 	}
 	record := &BudgetPolicyPreparation{ID: strings.ToLower(ulid.Make().String()), Owner: user.Address, Wallet: in.Wallet, ChainID: in.ChainID, CreatedAt: now.UnixMilli(), ExpiresAt: expires, State: ownerSubmissionPrepared,
 		Operation: (*storedOwnerOperation)(op), UserOpHash: hash, MaxFeeWei: preset.MaxOwnerGasCost(op).String(), Identity: priced.Identity, Salt: wallet.Salt,
-		Intent: budgetPreparationIntent{Budget: in.Budget, Add: in.Addition, BasePolicyID: in.BasePolicyID, DropTaskIDs: in.DropTaskIDs, AgentLabel: in.AgentLabel, Justification: in.Justification, Discovery: in.ApprovalDiscovery},
+		Intent: budgetPreparationIntent{Budget: in.Budget, Add: in.Addition, BasePolicyID: in.BasePolicyID, DropTaskIDs: dropped, AgentLabel: in.AgentLabel, Justification: in.Justification, Discovery: in.ApprovalDiscovery},
 		Base:   current, Remainder: rem, Draft: draft, Policy: policy, ApprovalReads: reads, ApprovalResets: resets, Retirements: retirements, Budget: view}
 	for _, task := range kept {
 		data, marshalErr := protojson.Marshal(task)
