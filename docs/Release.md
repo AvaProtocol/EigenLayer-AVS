@@ -46,6 +46,10 @@ Due to the EigenSDK package difference on Ethereum mainnet, the implementation o
 2. Build a Docker image from the `mainnet` branch.
 3. Publish this Docker image to `avaprotocol/ap-avs:mainnet`.
 
+## Value fees in execution history
+
+New execution records can include `enabled`, `chargeAmount` and `matchedRule` on `ValueFee` (protobuf fields 7–9). Existing records need no migration. Older clients may display a historical V1 percentage such as 0.03% as a charge even though those runs accrued no value fee. Check the client’s history view against both an older execution and a new one when rolling out this change. [SDK display guidance](../SDK_HANDOFF_DURABLE_EXECUTION.md#displaying-the-value-fee-in-execution-history)
+
 ## Versioning and Releasing
 
 The project uses **go-semantic-release** as the single source of truth for versioning. Version information is injected at build time using Go's `-ldflags` mechanism, eliminating the need for manual version synchronization.
