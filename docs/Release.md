@@ -4,10 +4,6 @@
 
 The release process follows a staged approach from development to production, with specific Docker image management for each stage, automated and manually triggered via GitHub Actions.
 
-## Value fees in execution history
-
-New execution records can include `enabled`, `chargeAmount` and `matchedRule` on `ValueFee` (protobuf fields 7–9). Existing records need no migration. Older clients may display a historical V1 percentage such as 0.03% as a charge even though those runs accrued no value fee. Check the client’s history view against both an older execution and a new one when rolling out this change. [SDK display guidance](../SDK_HANDOFF_DURABLE_EXECUTION.md#displaying-the-value-fee-in-execution-history)
-
 ## Rolling back gateway #946
 
 Before rolling back to a build from before #946, stop starting new workflows that can enter a chain-event Await. Keep the current gateway and operators processing events while saved matches and active resumes drain. After a graceful gateway shutdown, check a consistent Badger snapshot. Inspect the `wake:` records for a populated `matchedEvent` and the corresponding `history:<taskID>:<executionID>` records for a PENDING run with `waitReason` equal to `resuming a matched chain event`. Complete the rollback after both sets are empty. If runs still need recovery, keep a build that understands these records and let it settle them first.
@@ -49,6 +45,10 @@ Due to the EigenSDK package difference on Ethereum mainnet, the implementation o
 1. Merge the working code from `main` (or a specific release tag) to `mainnet`.
 2. Build a Docker image from the `mainnet` branch.
 3. Publish this Docker image to `avaprotocol/ap-avs:mainnet`.
+
+## Value fees in execution history
+
+New execution records can include `enabled`, `chargeAmount` and `matchedRule` on `ValueFee` (protobuf fields 7–9). Existing records need no migration. Older clients may display a historical V1 percentage such as 0.03% as a charge even though those runs accrued no value fee. Check the client’s history view against both an older execution and a new one when rolling out this change. [SDK display guidance](../SDK_HANDOFF_DURABLE_EXECUTION.md#displaying-the-value-fee-in-execution-history)
 
 ## Versioning and Releasing
 
