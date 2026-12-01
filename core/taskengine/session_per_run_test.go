@@ -468,6 +468,37 @@ func TestSimulateVerdictKeepsNativeMissOnItsNetwork(t *testing.T) {
 	require.False(t, reports.on(base).NativeMiss)
 }
 
+func TestSimulatePerRunUsesTheRequestedNetworksResetCap(t *testing.T) {
+	const base = int64(8453)
+	runner, payee := common.HexToAddress("0x52"), common.HexToAddress("0x53")
+	reset := approveCalldataHex(payee, 0)
+	task := perRunTask(
+		perRunCallNode("sepolia", skillWETH, reset, skillSepolia),
+		perRunCallNode("base", skillWETH, reset, base),
+	)
+
+	// The same token address has an approval cap only on Sepolia.
+	sepolia := spPolicy("sepolia", runner, 1, model.SessionPolicyActive)
+	sepolia.ChainID = skillSepolia
+	sepolia.AllowedActions = []model.AllowedAction{skillAction(skillWETH, selectorApprove)}
+	sepolia.ERC20SpendCaps = []model.ERC20SpendCap{skillCap(skillWETH, "10")}
+	reports := &simulationGrantReports{}
+	reports.on(skillSepolia).notePolicy(sepolia)
+	for _, chain := range []int64{skillSepolia, base} {
+		got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, reports, chain)
+		require.Equal(t, AuthNoGrant, got.Status)
+		require.Equal(t, base, got.Required.ChainID)
+		require.True(t, got.Required.CapNeedsInput)
+		require.Equal(t, chain, got.PerRun.ChainID)
+		require.Equal(t, chain == base, got.PerRun.CapNeedsInput)
+		if chain == base {
+			require.Equal(t, []common.Address{common.HexToAddress(skillWETH)}, got.PerRunUnsizedTokens)
+		} else {
+			require.Empty(t, got.PerRunUnsizedTokens)
+		}
+	}
+}
+
 // An unknown transfer stays listed when the token's contract has another
 // method too, as WETH has deposit.
 func TestSimulatePerRunListsAnUnknownTransferBesideAnotherMethod(t *testing.T) {

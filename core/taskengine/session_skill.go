@@ -3418,6 +3418,7 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 	if worst == nil {
 		worst = BuildAuthorization(nil, nil, reports.lookup(chainID), sched)
 	}
+	// Required follows the worst verdict. PerRun uses the policy on the network it sizes.
 	auth.Result = withPerRun(worst, perRun, perRunPolicy)
 }
 
