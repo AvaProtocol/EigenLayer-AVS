@@ -23,12 +23,8 @@ const (
 	CostTypeWalletCreation = "walletCreation"
 )
 
-// ClassificationMethod values for ValueFee.classification_method.
-// Mirrors the OpenAPI enum ValueFeeClassificationMethod.
-const (
-	ClassificationMethodRuleBased = "ruleBased"
-	ClassificationMethodLLM       = "llm"
-)
+// The gateway emits ruleBased. The REST SDK also reserves llm for compatibility.
+const ClassificationMethodRuleBased = "ruleBased"
 
 // DiscountType values for FeeDiscount.discount_type. Mirrors the
 // OpenAPI enum FeeDiscountDiscountType. No emit sites today

@@ -1075,10 +1075,9 @@ func (r *ContractWriteProcessor) preflightSessionGrantError(planned []PlannedCal
 	if chainID <= 0 {
 		chainID = r.vm.vmDefaultChainID()
 	}
-	report := r.vm.sessionGrantReport
+	report := r.vm.sessionGrantReport.on(chainID)
 	if report != nil {
-		report.observeCalls(planned)
-		report.observeRunCalls(chainID, r.vm.workflowNodeOf(r.GetTaskNode()), planned)
+		report.observeCalls(r.vm.workflowNodeOf(r.GetTaskNode()), planned)
 	}
 	policy, err := sessionPolicyForRun(r.vm.db, chainID, r.owner, *sender, report)
 	if err != nil {

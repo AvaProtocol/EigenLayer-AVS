@@ -349,7 +349,40 @@ func SimulateAuthFrom(ctx context.Context) *SimulateAuth {
 	return auth
 }
 
-// SessionGrantReport records grant misses while a simulate VM is in report
+// simulationGrantReports keeps each network's preflight observations and grant
+// together, including the difference between a native MAX balance and its send.
+type simulationGrantReports struct {
+	mu     sync.Mutex
+	chains map[int64]*SessionGrantReport
+}
+
+func (r *simulationGrantReports) on(chain int64) *SessionGrantReport {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.chains == nil {
+		r.chains = make(map[int64]*SessionGrantReport)
+	}
+	if r.chains[chain] == nil {
+		r.chains[chain] = &SessionGrantReport{}
+	}
+	return r.chains[chain]
+}
+
+// lookup returns observations already recorded on chain. Static verdicts
+// can include networks that the simulation never reached.
+func (r *simulationGrantReports) lookup(chain int64) *SessionGrantReport {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.chains[chain]
+}
+
+// SessionGrantReport records one network's grant misses while a simulate VM is in report
 // mode. Production sends leave it nil, so they stay fail-closed.
 // Token totals decoded from calldata here are the advisory verdict only.
 // fillObserved copies an observed transfer or approve onto that verdict
@@ -371,66 +404,39 @@ type SessionGrantReport struct {
 	TokenSpend       map[common.Address]*big.Int
 	NativeSpend      *big.Int
 	NativeRecipients []common.Address
-	// RunSends are the sends one run's amounts read (simulatePerRun).
-	// TokenSpend and NativeSpend pool every network, and NativeSpend
-	// holds a self-funded MAX's whole balance, network fee included.
+	// RunSends records the value actually sent. For a self-funded native
+	// MAX, NativeSpend includes the fee reserve as well.
 	RunSends []runSend
 }
 
-// runSend is one contract call or ETH transfer the simulation made, with
-// its network and the workflow node that made it. A loop iteration's send
-// is its loop's (VM.workflowNodeOf).
+// runSend records one call or ETH transfer on the owning report's network.
+// The node is the parent loop for sends made by a loop iteration.
 type runSend struct {
-	chain int64
-	node  string
+	node string
 	// call is the contract call; nil for an ETH transfer.
 	call *PlannedCall
 	// sent is an ETH transfer's value, after any fee reserve.
 	sent *big.Int
 }
 
-// observeRunCalls records a node's contract calls on chain for one run's
-// amounts.
-func (r *SessionGrantReport) observeRunCalls(chain int64, node string, planned []PlannedCall) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for index := range planned {
-		call := planned[index]
-		call.Calldata = bytes.Clone(call.Calldata)
-		if call.Value != nil {
-			call.Value = new(big.Int).Set(call.Value)
-		}
-		r.RunSends = append(r.RunSends, runSend{chain: chain, node: node, call: &call})
-	}
-}
-
 // observeRunNative records the ETH a transfer node sent on chain.
-func (r *SessionGrantReport) observeRunNative(chain int64, node string, sent *big.Int) {
+func (r *SessionGrantReport) observeRunNative(node string, sent *big.Int) {
 	if r == nil || sent == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.RunSends = append(r.RunSends, runSend{chain: chain, node: node, sent: new(big.Int).Set(sent)})
+	r.RunSends = append(r.RunSends, runSend{node: node, sent: new(big.Int).Set(sent)})
 }
 
-// runSendsOn is a copy of the sends made on chain.
-func (r *SessionGrantReport) runSendsOn(chain int64) []runSend {
+// runSends returns the sends observed on this network.
+func (r *SessionGrantReport) runSends() []runSend {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []runSend
-	for _, send := range r.RunSends {
-		if send.chain == chain {
-			out = append(out, send)
-		}
-	}
-	return out
+	return append([]runSend(nil), r.RunSends...)
 }
 
 // noteLoopIteration records that iteration runs one pass of loop. Its ID,
@@ -455,15 +461,20 @@ func (v *VM) workflowNodeOf(step *avsproto.TaskNode) string {
 	return step.GetId()
 }
 
-func (r *SessionGrantReport) observeCalls(planned []PlannedCall) {
+func (r *SessionGrantReport) observeCalls(node string, planned []PlannedCall) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.SawWrite = true
-	r.Planned = append(r.Planned, planned...)
 	for _, c := range planned {
+		c.Calldata = bytes.Clone(c.Calldata)
+		if c.Value != nil {
+			c.Value = new(big.Int).Set(c.Value)
+		}
+		r.RunSends = append(r.RunSends, runSend{node: node, call: &c})
+		r.Planned = append(r.Planned, c)
 		if amt, ok := decodeTransferAmount(c.Calldata); ok {
 			if r.TokenSpend == nil {
 				r.TokenSpend = map[common.Address]*big.Int{}
@@ -542,7 +553,7 @@ func (r *SessionGrantReport) snapshot() (policy *model.SessionPolicy, noGrant, s
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.Policy, r.NoGrant, r.SawWrite, append([]PlannedCall(nil), r.Missing...), r.NativeMiss, r.NativeMissDetail, r.TokenSpend, r.NativeSpend, append([]PlannedCall(nil), r.Planned...)
+	return r.Policy, r.NoGrant, r.SawWrite, append([]PlannedCall(nil), r.Missing...), r.NativeMiss, r.NativeMissDetail, cloneCaps(r.TokenSpend), cloneBudgetInt(r.NativeSpend), append([]PlannedCall(nil), r.Planned...)
 }
 
 func isNativeMessage(msg string) bool {
@@ -665,6 +676,11 @@ func DeriveWorkflowNeeds(task *avsproto.Task, settings map[string]any, sched Ski
 			markUnsizedToken(need, site.target)
 			noteNodeSend(need, token, nil)
 			need.nodeSends[token].ceiling = true
+			return
+		}
+		if spendLimited && !runsKnown && site.amount != nil && site.amount.Sign() == 0 {
+			// Repeating a fixed zero still spends zero, even with no run limit.
+			noteNodeSend(need, token, site.amount)
 			return
 		}
 		if spendLimited && (site.amountUnknown || site.loopUnknown || !runsKnown) {
@@ -1161,6 +1177,11 @@ func BuildAuthorization(policy *model.SessionPolicy, need *WorkflowNeed, report 
 	if filled == nil {
 		filled = &WorkflowNeed{HasFundMove: true}
 	}
+	// Preparation requires a positive cap for every new transfer/approve-only
+	// target, even when its only call is an allowance reset worth zero.
+	if len(missingSpendCapTokens(filled, policy)) > 0 {
+		filled.CapNeedsInput = true
+	}
 	if priceErr := priceDraftNativeGas(filled, policy); priceErr != nil {
 		auth := &SessionAuthorization{Status: AuthCapTooLow, Detail: priceErr.Error(), Required: filled}
 		if policy != nil {
@@ -1624,9 +1645,9 @@ func decodeCall(calldata, method string, params []string, scope fundScope) (sel 
 			selOK = sel != "0x00000000"
 			if decoded, ok := decodeSpendAmount(data); ok {
 				if decoded.Sign() == 0 {
-					// An explicit zero, such as an allowance reset, is
-					// known: no amount, as resolveAmount reads "0".
-					return sel, selOK, nil, false, false
+					// Keep the explicit zero for unbounded schedules. It
+					// contributes no positive cap, as with method params.
+					return sel, selOK, decoded, false, false
 				}
 				return sel, selOK, decoded, true, false
 			}
@@ -1705,7 +1726,7 @@ func resolveAmount(raw string, scope fundScope) (*big.Int, bool, bool) {
 		return nil, false, true
 	}
 	if n, ok := new(big.Int).SetString(s, 10); ok && n.Sign() == 0 {
-		return nil, false, false
+		return n, false, false
 	}
 	n, err := parseCapAmount(s)
 	if err != nil {
@@ -2425,7 +2446,17 @@ func fillObserved(need *WorkflowNeed, saw bool, planned []PlannedCall, tokenSpen
 	}
 	runs, known := remainingRuns(sched, sched.Crons)
 	if !known || runs <= 0 {
-		markUncappedSpend(&filled)
+		// The walk already flags an unbounded positive or unknown send. Keep
+		// report-only targets unsized unless the workflow fixes the token at
+		// zero and the observed calls agree.
+		if !filled.CapNeedsInput {
+			for _, token := range missingSpendCapTokens(&filled, nil) {
+				if !onlyFixedZeroSends(&filled, token, planned) {
+					filled.CapNeedsInput = true
+					break
+				}
+			}
+		}
 		return &filled
 	}
 	for token, perRun := range tokenSpend {
@@ -2471,6 +2502,33 @@ func fillObserved(need *WorkflowNeed, saw bool, planned []PlannedCall, tokenSpen
 	return &filled
 }
 
+// onlyFixedZeroSends requires evidence from the workflow itself. Observing
+// zero once cannot establish how much another run will spend.
+func onlyFixedZeroSends(need *WorkflowNeed, token common.Address, planned []PlannedCall) bool {
+	if len(need.unreadNodes) > 0 {
+		return false
+	}
+	found := false
+	for asset, send := range need.nodeSends {
+		if asset.native || asset.token != token {
+			continue
+		}
+		if send.unsized || send.fixed.Sign() != 0 {
+			return false
+		}
+		found = true
+	}
+	for _, call := range planned {
+		if call.Target == token {
+			amount, ok := decodeSpendAmount(call.Calldata)
+			if !ok || amount.Sign() != 0 {
+				return false
+			}
+		}
+	}
+	return found
+}
+
 // observedSpendSelector is the transfer or approve the simulation ran.
 // Any other call stays out of the cap's action: a router selector is not
 // a guess for how the token is spent.
@@ -2490,25 +2548,37 @@ func observedSpendSelector(call PlannedCall) (string, bool) {
 	return "", false
 }
 
-// markUncappedSpend keeps a transfer or approve that has no number from
-// looking like a finished grant.
-func markUncappedSpend(need *WorkflowNeed) {
-	if need == nil || need.CapNeedsInput {
-		return
-	}
+// missingSpendCapTokens lists actions that still require an owner-chosen
+// cap after accounting for the amounts derived and permissions carried.
+func missingSpendCapTokens(need *WorkflowNeed, policy *model.SessionPolicy) []common.Address {
+	var tokens []common.Address
 	for _, action := range need.Actions {
-		if action.Target == nil || !transferApproveOnly(*action.Target, need.Actions) {
-			continue
-		}
-		if capAmount(need, *action.Target) == nil {
-			need.CapNeedsInput = true
-			return
+		if action.Target != nil && needsSpendCap(need, policy, *action.Target) {
+			tokens = append(tokens, *action.Target)
 		}
 	}
+	return tokens
+}
+
+func needsSpendCap(need *WorkflowNeed, policy *model.SessionPolicy, token common.Address) bool {
+	if !transferApproveOnly(token, need.Actions) || capAmount(need, token) != nil {
+		return false
+	}
+	if policy == nil {
+		return true
+	}
+	if tokenCapAmount(policyCaps(policy), token) != nil || !transferApproveOnly(token, policy.AllowedActions) {
+		return false
+	}
+	return !isWalletBudget(policy) || !budgetHasUnmeteredSpend(policy, token)
 }
 
 func capAmount(need *WorkflowNeed, token common.Address) *big.Int {
-	for _, cap := range need.Caps {
+	return tokenCapAmount(need.Caps, token)
+}
+
+func tokenCapAmount(caps []model.ERC20SpendCap, token common.Address) *big.Int {
+	for _, cap := range caps {
 		if cap.Token != nil && *cap.Token == token {
 			amt, err := parseCapAmount(cap.Amount)
 			if err != nil {
@@ -2958,7 +3028,7 @@ func authorizationRank(status string) int {
 // on chainID. A send on another network is that network's. It is never a
 // run-count multiple. Its gas is priced by the caller once the network's
 // grant is known (pricePerRunGas). Nil when the workflow moves no funds.
-func simulatePerRun(task *avsproto.Task, settings map[string]any, chainID int64, report *SessionGrantReport, now time.Time) *WorkflowNeed {
+func simulatePerRun(task *avsproto.Task, settings map[string]any, chainID int64, reports *simulationGrantReports, now time.Time) *WorkflowNeed {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -2966,7 +3036,7 @@ func simulatePerRun(task *avsproto.Task, settings map[string]any, chainID int64,
 	if task != nil {
 		need = budgetNeedForTask(task, settings, chainID, now)
 	}
-	sends := report.runSendsOn(chainID)
+	sends := reports.lookup(chainID).runSends()
 	saw := len(sends) > 0
 	if (need == nil || !need.HasFundMove) && !saw {
 		return nil
@@ -3144,7 +3214,7 @@ func completePerRun(filled, static *WorkflowNeed, sends []runSend) {
 
 // perRunUnsized lists the tokens one run sends without an amount, in
 // address order, and whether its ETH sent has none. completePerRun
-// decides both; this only reads them.
+// sizes the sends; withPerRun adds any new token caps the owner must choose.
 func perRunUnsized(need *WorkflowNeed) ([]common.Address, bool) {
 	if need == nil {
 		return nil, false
@@ -3189,9 +3259,15 @@ func (n *Engine) pricePerRunGas(perRun *WorkflowNeed, policy *model.SessionPolic
 }
 
 // withPerRun attaches one run's need to a verdict.
-func withPerRun(auth *SessionAuthorization, perRun *WorkflowNeed) *SessionAuthorization {
+func withPerRun(auth *SessionAuthorization, perRun *WorkflowNeed, policy *model.SessionPolicy) *SessionAuthorization {
 	if auth == nil || perRun == nil {
 		return auth
+	}
+	// Keep genuinely unknown amounts from completePerRun even for a covered
+	// token. A known zero needs owner input only to establish a new cap.
+	for _, token := range missingSpendCapTokens(perRun, policy) {
+		markUnsizedToken(perRun, token)
+		perRun.CapNeedsInput = true
 	}
 	auth.PerRun = perRun
 	auth.PerRunUnsizedTokens, auth.PerRunNativeUnsized = perRunUnsized(perRun)
@@ -3233,9 +3309,9 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 		}
 		need.priceFee = n.selfFundedGrantFee(chain)
 	}
-	var report *SessionGrantReport
+	var reports *simulationGrantReports
 	if vm != nil {
-		report = vm.sessionGrantReport
+		reports = vm.sessionGrantReport
 	}
 	// One run's need, whatever the grant: the caller sizes a budget
 	// proposal from it, never from Required's run-count total. It is for
@@ -3250,18 +3326,19 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 			perRunChain = chain
 		}
 	}
-	perRun := simulatePerRun(task.Task, settings, perRunChain, report, sched.Now)
+	perRun := simulatePerRun(task.Task, settings, perRunChain, reports, sched.Now)
 	if len(needs) == 0 {
+		report := reports.lookup(chainID)
 		var policy *model.SessionPolicy
 		if report != nil {
 			policy, _, _, _, _, _, _, _, _ = report.snapshot()
 		}
 		n.pricePerRunGas(perRun, policy, perRunChain, nil)
-		auth.Result = withPerRun(BuildAuthorization(nil, nil, report, sched), perRun)
+		auth.Result = withPerRun(BuildAuthorization(nil, nil, report, sched), perRun, policy)
 		return
 	}
 	policyFor := func(chain int64) (*model.SessionPolicy, error) {
-		if chain == chainID && report != nil {
+		if report := reports.lookup(chain); report != nil {
 			if policy, _, _, _, _, _, _, _, _ := report.snapshot(); policy != nil {
 				return policy, nil
 			}
@@ -3295,16 +3372,13 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 		if need == nil || !need.HasFundMove {
 			continue
 		}
-		var chainReport *SessionGrantReport
-		if chain == chainID || len(needs) == 1 {
-			chainReport = report
-		}
+		chainReport := reports.lookup(chain)
 		policy, err := perRunPolicy, perRunPolicyErr
 		if chain != perRunChain {
 			policy, err = policyFor(chain)
 		}
 		if err != nil {
-			auth.Result = withPerRun(&SessionAuthorization{Status: AuthNoGrant, Detail: err.Error(), Required: need}, perRun)
+			auth.Result = withPerRun(&SessionAuthorization{Status: AuthNoGrant, Detail: err.Error(), Required: need}, perRun, perRunPolicy)
 			return
 		}
 		var got *SessionAuthorization
@@ -3342,9 +3416,10 @@ func (n *Engine) fillSimulateAuthorization(ctx context.Context, user *model.User
 		}
 	}
 	if worst == nil {
-		worst = BuildAuthorization(nil, nil, report, sched)
+		worst = BuildAuthorization(nil, nil, reports.lookup(chainID), sched)
 	}
-	auth.Result = withPerRun(worst, perRun)
+	// Required follows the worst verdict. PerRun uses the policy on the network it sizes.
+	auth.Result = withPerRun(worst, perRun, perRunPolicy)
 }
 
 func (n *Engine) sessionPolicyDeployCheckEnabled() bool {

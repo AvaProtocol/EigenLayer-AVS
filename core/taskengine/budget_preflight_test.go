@@ -175,7 +175,7 @@ func TestBudgetAuthorizationReportsNewTokenAndPreservesObservedSpend(t *testing.
 
 	need = &WorkflowNeed{HasFundMove: true, Actions: p.AllowedActions, CapNeedsInput: true, CapCeiling: true}
 	report := &SessionGrantReport{}
-	report.observeCalls([]PlannedCall{budgetCall(500, false)})
+	report.observeCalls("", []PlannedCall{budgetCall(500, false)})
 	got = BuildBudgetAuthorization(BudgetAuthorizationInput{Policy: p, Remainder: rem, Need: need, Report: report})
 	require.Equal(t, AuthCapTooLow, got.Status, "the split ceiling must not discard a known simulated run")
 	require.Equal(t, "500", got.Required.Caps[0].Amount)

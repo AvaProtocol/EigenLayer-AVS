@@ -282,14 +282,14 @@ func TestPercentageSplitAsksForACeiling(t *testing.T) {
 	}
 	outside := &SessionGrantReport{}
 	outside.notePolicy(missing)
-	outside.observeCalls([]PlannedCall{call})
+	outside.observeCalls("", []PlannedCall{call})
 	outside.noteGrantMiss("outside", []PlannedCall{call})
 	if auth := BuildAuthorization(missing, need, outside, scheduleFromTask(task, now)); auth.Status != AuthNotCovered || auth.Required == nil || !auth.Required.CapCeiling || len(auth.Required.Caps) != 0 {
 		t.Fatalf("an observed miss must stay not_covered without a derived cap, got %#v", auth)
 	}
 	inside := &SessionGrantReport{}
 	inside.notePolicy(cover)
-	inside.observeCalls([]PlannedCall{call})
+	inside.observeCalls("", []PlannedCall{call})
 	if auth := BuildAuthorization(cover, need, inside, scheduleFromTask(task, now)); auth.Status != AuthCovered || auth.Required == nil || !auth.Required.CapCeiling || len(auth.Required.Caps) != 0 {
 		t.Fatalf("one observed deposit must not become the cap, got %#v", auth)
 	}
@@ -968,7 +968,7 @@ func TestSweepBudgetSizesFromTheSimulatedRun(t *testing.T) {
 				t.Fatalf("budget need = %#v", need)
 			}
 			report := &SessionGrantReport{}
-			report.observeCalls([]PlannedCall{{Target: testTokenAddr, Selector: selectorTransfer, Calldata: common.FromHex(transferCalldata(dest, big.NewInt(tc.token)))}})
+			report.observeCalls("", []PlannedCall{{Target: testTokenAddr, Selector: selectorTransfer, Calldata: common.FromHex(transferCalldata(dest, big.NewInt(tc.token)))}})
 			report.observeNative(dest, big.NewInt(tc.native))
 			got := BuildBudgetAuthorization(BudgetAuthorizationInput{Policy: p, Remainder: rem, Need: need, Report: report})
 			if got.Status != tc.want {

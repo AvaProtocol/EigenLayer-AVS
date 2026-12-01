@@ -2227,7 +2227,9 @@ type SessionAuthorization struct {
 	// in `perRun`: a split, a batch ceiling, or a send whose amount
 	// the simulation did not show. A token listed here has no amount
 	// in `perRun`, even when some of its sends are fixed. The caller
-	// asks the owner for one.
+	// asks the owner for one when preparing a new limit. A known
+	// zero transfer or allowance reset is listed only when the
+	// token also needs a new cap. A covered reset needs no input.
 	PerRunUnsizedTokens *[]EthereumAddress `json:"perRunUnsizedTokens,omitempty"`
 
 	// PolicyId The runner's current usable grant, when there is one.
@@ -2892,10 +2894,19 @@ type UserOpStatusResponseExecutionStatus string
 
 // ValueFee defines model for ValueFee.
 type ValueFee struct {
+	ChargeAmount *Fee `json:"chargeAmount,omitempty"`
+
+	// ClassificationMethod The gateway emits ruleBased. The llm member is retained for compatibility with existing SDKs.
 	ClassificationMethod *ValueFeeClassificationMethod `json:"classificationMethod,omitempty"`
 	Confidence           *float32                      `json:"confidence,omitempty"`
-	Fee                  Fee                           `json:"fee"`
-	Reason               *string                       `json:"reason,omitempty"`
+
+	// Enabled Whether value-fee billing applies. Stored V1 fee results omit this field and their reported percentage accrued no charge.
+	Enabled *bool `json:"enabled,omitempty"`
+	Fee     Fee   `json:"fee"`
+
+	// MatchedRule Stable identifier for the matching tier rule.
+	MatchedRule *string `json:"matchedRule,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
 
 	// Tier Pricing group for value-capture fees.
 	Tier ExecutionTier `json:"tier"`
@@ -2904,7 +2915,7 @@ type ValueFee struct {
 	ValueBase *string `json:"valueBase,omitempty"`
 }
 
-// ValueFeeClassificationMethod defines model for ValueFee.ClassificationMethod.
+// ValueFeeClassificationMethod The gateway emits ruleBased. The llm member is retained for compatibility with existing SDKs.
 type ValueFeeClassificationMethod string
 
 // Wallet defines model for Wallet.

@@ -56,13 +56,13 @@ func sepoliaSteadyGas(sendOps, valueOps int64) string {
 
 // perRunVerdict runs the reported simulate verdict the way the simulate
 // handler does, with an optional grant report from the simulated run.
-func perRunVerdict(t *testing.T, workflow *model.Workflow, runner common.Address, maxExecution int64, report *SessionGrantReport, chainID int64) *SessionAuthorization {
+func perRunVerdict(t *testing.T, workflow *model.Workflow, runner common.Address, maxExecution int64, report *simulationGrantReports, chainID int64) *SessionAuthorization {
 	t.Helper()
 	return perRunVerdictOn(t, nil, workflow, runner, maxExecution, report, chainID)
 }
 
 // perRunVerdictOn is perRunVerdict on an engine configure adjusts.
-func perRunVerdictOn(t *testing.T, configure func(*Engine), workflow *model.Workflow, runner common.Address, maxExecution int64, report *SessionGrantReport, chainID int64) *SessionAuthorization {
+func perRunVerdictOn(t *testing.T, configure func(*Engine), workflow *model.Workflow, runner common.Address, maxExecution int64, report *simulationGrantReports, chainID int64) *SessionAuthorization {
 	t.Helper()
 	db := testutil.TestMustDB()
 	t.Cleanup(func() { storage.Destroy(db.(*storage.BadgerStorage)) })
@@ -104,8 +104,8 @@ func TestSimulatePerRunInBudgetMode(t *testing.T) {
 	p.Runner = nil
 	runner := common.HexToAddress("0x0000000000000000000000000000000000000053")
 	task := skillWriteTask("pay", "Pay", testTokenAddr.Hex(), transferCalldata(testRouterAddr, big.NewInt(100)), p.ChainID, 12, 0, 0)
-	report := &SessionGrantReport{}
-	report.notePolicy(p)
+	report := &simulationGrantReports{}
+	report.on(p.ChainID).notePolicy(p)
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 12, report, p.ChainID)
 	require.Equal(t, AuthNotCovered, got.Status)
@@ -125,17 +125,16 @@ func TestSimulatePerRunSizesSweepLoopFromTheSimulation(t *testing.T) {
 	task := sweepTask(t, sweepPlanSource, sweepSettings(skillUSDC, skillUSDT, skillETH))
 	task.MaxExecution = 0
 	task.Nodes[1].Id, task.Nodes[2].Id = "sendTokens", "sendEth"
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	usdc := []PlannedCall{{
 		Target:   common.HexToAddress(skillUSDC),
 		Selector: selectorTransfer,
 		Calldata: common.FromHex(transferCalldata(destination, big.NewInt(640_000_000))),
 	}}
-	report.observeCalls(usdc)
-	report.observeRunCalls(skillSepolia, "sendTokens", usdc)
-	report.observeNative(destination, big.NewInt(50_000_000_000_000_000))
-	report.observeRunNative(skillSepolia, "sendEth", big.NewInt(50_000_000_000_000_000))
+	report.on(skillSepolia).observeCalls("sendTokens", usdc)
+	report.on(skillSepolia).observeNative(destination, big.NewInt(50_000_000_000_000_000))
+	report.on(skillSepolia).observeRunNative("sendEth", big.NewInt(50_000_000_000_000_000))
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 0, report, skillSepolia)
 	require.Equal(t, AuthNoGrant, got.Status)
@@ -155,8 +154,8 @@ func TestSimulatePerRunSizesSweepLoopFromTheSimulation(t *testing.T) {
 func TestSimulatePerRunMarksUnsizedAmounts(t *testing.T) {
 	runner := common.HexToAddress("0x0000000000000000000000000000000000000055")
 	task := sweepTask(t, sweepPlanSource, sweepSettings(skillUSDC, skillETH))
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, report, skillSepolia)
 	require.NotNil(t, got.PerRun)
@@ -171,7 +170,7 @@ func TestSimulatePerRunMarksUnsizedAmounts(t *testing.T) {
 	})
 	require.Equal(t, []common.Address{common.HexToAddress(skillUSDC), common.HexToAddress(skillUSDT)}, tokens)
 	require.True(t, native)
-	require.Nil(t, withPerRun(nil, &WorkflowNeed{}))
+	require.Nil(t, withPerRun(nil, &WorkflowNeed{}, nil))
 }
 
 // perRunCallNode is node id calling contract with calldata on chain.
@@ -224,7 +223,7 @@ func perRunTask(nodes ...*avsproto.TaskNode) *avsproto.Task {
 
 // perRunObserve records the token transfers node sent on Sepolia in the
 // simulated run.
-func perRunObserve(report *SessionGrantReport, node, token string, payee common.Address, amounts ...int64) {
+func perRunObserve(report *simulationGrantReports, node, token string, payee common.Address, amounts ...int64) {
 	calls := make([]PlannedCall, 0, len(amounts))
 	for _, amount := range amounts {
 		calls = append(calls, PlannedCall{
@@ -233,8 +232,7 @@ func perRunObserve(report *SessionGrantReport, node, token string, payee common.
 			Calldata: common.FromHex(transferCalldata(payee, big.NewInt(amount))),
 		})
 	}
-	report.observeCalls(calls)
-	report.observeRunCalls(skillSepolia, node, calls)
+	report.on(skillSepolia).observeCalls(node, calls)
 }
 
 // perRunFixedAndUnknown is a fixed transfer of 7 beside a transfer whose
@@ -251,8 +249,8 @@ func perRunFixedAndUnknown(payee common.Address) *avsproto.Task {
 func TestSimulatePerRunAddsTheSimulatedSendToAFixedOne(t *testing.T) {
 	runner := common.HexToAddress("0x0000000000000000000000000000000000000056")
 	payee := common.HexToAddress("0x0000000000000000000000000000000000000002")
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	perRunObserve(report, "fixed", skillUSDC, payee, 7)
 	perRunObserve(report, "dynamic", skillUSDC, payee, 13)
 
@@ -267,8 +265,8 @@ func TestSimulatePerRunAddsTheSimulatedSendToAFixedOne(t *testing.T) {
 func TestSimulatePerRunLeavesAPartlyUnknownTokenUnsized(t *testing.T) {
 	runner := common.HexToAddress("0x0000000000000000000000000000000000000057")
 	payee := common.HexToAddress("0x0000000000000000000000000000000000000003")
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	perRunObserve(report, "fixed", skillUSDC, payee, 7)
 
 	got := perRunVerdict(t, skillWorkflow(perRunFixedAndUnknown(payee), runner), runner, 1, report, skillSepolia)
@@ -291,16 +289,16 @@ func TestSimulatePerRunNeedsEveryUnknownSendToRun(t *testing.T) {
 		perRunUnknownTransferNode("second", skillUSDC, second, skillSepolia),
 	)
 
-	partial := &SessionGrantReport{}
-	partial.noteNoGrant()
+	partial := &simulationGrantReports{}
+	partial.on(skillSepolia).noteNoGrant()
 	perRunObserve(partial, "fixed", skillUSDC, first, 7)
 	perRunObserve(partial, "first", skillUSDC, first, 13)
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, partial, skillSepolia)
 	require.Equal(t, "", perRunCapOf(got.PerRun, skillUSDC), "13 over the fixed 7 does not account for the second send")
 	require.Equal(t, []common.Address{common.HexToAddress(skillUSDC)}, got.PerRunUnsizedTokens)
 
-	whole := &SessionGrantReport{}
-	whole.noteNoGrant()
+	whole := &simulationGrantReports{}
+	whole.on(skillSepolia).noteNoGrant()
 	perRunObserve(whole, "fixed", skillUSDC, first, 7)
 	perRunObserve(whole, "first", skillUSDC, first, 13)
 	perRunObserve(whole, "second", skillUSDC, second, 4)
@@ -318,8 +316,8 @@ func TestSimulatePerRunKeepsFixedSendsTheRunSkipped(t *testing.T) {
 		perRunCallNode("first", skillUSDC, transferCalldata(payee, big.NewInt(7)), skillSepolia),
 		perRunCallNode("second", skillUSDC, transferCalldata(payee, big.NewInt(5)), skillSepolia),
 	)
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	perRunObserve(report, "first", skillUSDC, payee, 7)
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, report, skillSepolia)
@@ -333,19 +331,19 @@ func TestSimulatePerRunCompletesEthSent(t *testing.T) {
 	payee := common.HexToAddress("0x0000000000000000000000000000000000000005")
 	task := perRunTask(perRunEthNode("fixed", payee, "7"), perRunEthNode("dynamic", payee, "{{custom_code1.data}}"))
 
-	sentMore := &SessionGrantReport{}
-	sentMore.noteNoGrant()
-	sentMore.observeRunNative(skillSepolia, "fixed", big.NewInt(7))
-	sentMore.observeRunNative(skillSepolia, "dynamic", big.NewInt(13))
+	sentMore := &simulationGrantReports{}
+	sentMore.on(skillSepolia).noteNoGrant()
+	sentMore.on(skillSepolia).observeRunNative("fixed", big.NewInt(7))
+	sentMore.on(skillSepolia).observeRunNative("dynamic", big.NewInt(13))
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, sentMore, skillSepolia)
 	require.Equal(t, "20", perRunEthSent(t, got.PerRun))
 	require.NotNil(t, got.PerRun.NativeGasWei)
 	require.Equal(t, sepoliaSteadyGas(2, 0), got.PerRun.NativeGasWei.String(), "two ETH sends are two steady UserOps")
 	require.False(t, got.PerRunNativeUnsized)
 
-	fixedOnly := &SessionGrantReport{}
-	fixedOnly.noteNoGrant()
-	fixedOnly.observeRunNative(skillSepolia, "fixed", big.NewInt(7))
+	fixedOnly := &simulationGrantReports{}
+	fixedOnly.on(skillSepolia).noteNoGrant()
+	fixedOnly.on(skillSepolia).observeRunNative("fixed", big.NewInt(7))
 	got = perRunVerdict(t, skillWorkflow(task, runner), runner, 1, fixedOnly, skillSepolia)
 	require.Nil(t, got.PerRun.NativeSpendCap)
 	require.True(t, got.PerRunNativeUnsized)
@@ -363,7 +361,7 @@ func TestSimulatePerRunCountsWhatASelfFundedMaxSends(t *testing.T) {
 	chain.deposit, chain.remaining = big.NewInt(0), big.NewInt(100_000_000_000_000_000)
 	processor, node := newMaxTestProcessor(t, client, selfFundedMaxConfig(url))
 	processor.vm.WithDb(db).SetSimulation(true)
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	processor.vm.sessionGrantReport = report
 
 	step, err := processor.Execute("send-eth", node)
@@ -376,7 +374,7 @@ func TestSimulatePerRunCountsWhatASelfFundedMaxSends(t *testing.T) {
 	require.NotNil(t, perRun.NativeSpendCap)
 	require.Equal(t, transfer["value"], perRun.NativeSpendCap.Amount)
 	require.False(t, perRun.NativeUnsized)
-	require.Equal(t, "10000000000000000", report.NativeSpend.String(), "the grant still sizes from the whole balance")
+	require.Equal(t, "10000000000000000", report.on(maxTestChain).NativeSpend.String(), "the grant still sizes from the whole balance")
 }
 
 // A token sent on another network is not part of this network's run, in a
@@ -396,7 +394,7 @@ func TestSimulatePerRunReadsOnlyTheSimulatedNetworksSends(t *testing.T) {
 	vm := NewVM()
 	vm.WithLogger(testutil.GetLogger()).WithDb(db)
 	vm.AddVar("aa_sender", runner.Hex())
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	vm.sessionGrantReport = report
 	owner := common.HexToAddress("0x0000000000000000000000000000000000000051")
 	for _, sent := range []struct {
@@ -417,12 +415,88 @@ func TestSimulatePerRunReadsOnlyTheSimulatedNetworksSends(t *testing.T) {
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, report, skillSepolia)
 	require.Equal(t, "7", perRunCapOf(got.PerRun, skillUSDC))
 	require.Equal(t, "", perRunCapOf(got.PerRun, baseUSDC))
+	require.Equal(t, int64(skillSepolia), got.Required.ChainID)
+	require.Len(t, got.Required.Caps, 1)
+	require.Equal(t, "7", perRunCapOf(got.Required, skillUSDC))
+	require.Len(t, got.Required.Actions, 1)
+	require.True(t, actionHasSelector(got.Required.Actions, skillUSDC, selectorTransfer))
 	require.Empty(t, got.PerRunUnsizedTokens)
 
 	got = perRunVerdict(t, skillWorkflow(task, runner), runner, 1, report, base)
 	require.Equal(t, "9", perRunCapOf(got.PerRun, baseUSDC))
 	require.Equal(t, "", perRunCapOf(got.PerRun, skillUSDC))
+	require.Equal(t, int64(base), got.Required.ChainID)
+	require.Len(t, got.Required.Caps, 1)
+	require.Equal(t, "9", perRunCapOf(got.Required, baseUSDC))
+	require.Len(t, got.Required.Actions, 1)
+	require.True(t, actionHasSelector(got.Required.Actions, baseUSDC, selectorTransfer))
 	require.Empty(t, got.PerRunUnsizedTokens)
+}
+
+// The worst verdict can belong to a different network than the request. Its
+// native miss, policy and observed balance all belong to that same network.
+func TestSimulateVerdictKeepsNativeMissOnItsNetwork(t *testing.T) {
+	const base = int64(8453)
+	owner, runner, payee := common.HexToAddress("0x51"), common.HexToAddress("0x52"), common.HexToAddress("0x53")
+	db := testutil.TestMustDB()
+	defer storage.Destroy(db.(*storage.BadgerStorage))
+	policy := spPolicy("sepolia", runner, 1, model.SessionPolicyActive)
+	policy.Owner = &owner
+	policy.AllowedActions = []model.AllowedAction{skillAction(skillUSDC, selectorTransfer)}
+	policy.Grant.AppliedAt = 1
+	require.NoError(t, StoreSessionPolicy(db, policy))
+	reports := &simulationGrantReports{}
+	vm := &VM{db: db, mu: &sync.Mutex{}, vars: map[string]any{"aa_sender": runner.Hex()}, sessionGrantReport: reports}
+	sepoliaSend := perRunEthNode("sepolia", payee, "{{payment.data}}")
+	baseSend := perRunEthNode("base", payee, "{{payment.data}}")
+	baseSend.GetEthTransfer().Config.ChainId = base
+	for _, node := range []*avsproto.TaskNode{sepoliaSend, baseSend} {
+		chain := node.GetEthTransfer().Config.ChainId
+		processor := NewETHTransferProcessor(vm, nil, &config.SmartWalletConfig{ChainID: chain}, &owner)
+		amount := big.NewInt(7)
+		if chain == base {
+			amount = big.NewInt(91)
+		}
+		require.NoError(t, processor.preflightSessionGrantError(payee, amount))
+	}
+	got := perRunVerdict(t, skillWorkflow(perRunTask(sepoliaSend, baseSend), runner), runner, 1, reports, base)
+	require.Equal(t, AuthNotCovered, got.Status)
+	require.Equal(t, policy.ID, got.PolicyID)
+	require.Contains(t, got.Detail, SessionPolicyNativeNotAllowedCode)
+	require.Equal(t, skillSepolia, got.Required.ChainID)
+	require.Equal(t, "7", perRunEthSent(t, got.Required))
+	require.False(t, reports.on(base).NativeMiss)
+}
+
+func TestSimulatePerRunUsesTheRequestedNetworksResetCap(t *testing.T) {
+	const base = int64(8453)
+	runner, payee := common.HexToAddress("0x52"), common.HexToAddress("0x53")
+	reset := approveCalldataHex(payee, 0)
+	task := perRunTask(
+		perRunCallNode("sepolia", skillWETH, reset, skillSepolia),
+		perRunCallNode("base", skillWETH, reset, base),
+	)
+
+	// The same token address has an approval cap only on Sepolia.
+	sepolia := spPolicy("sepolia", runner, 1, model.SessionPolicyActive)
+	sepolia.ChainID = skillSepolia
+	sepolia.AllowedActions = []model.AllowedAction{skillAction(skillWETH, selectorApprove)}
+	sepolia.ERC20SpendCaps = []model.ERC20SpendCap{skillCap(skillWETH, "10")}
+	reports := &simulationGrantReports{}
+	reports.on(skillSepolia).notePolicy(sepolia)
+	for _, chain := range []int64{skillSepolia, base} {
+		got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, reports, chain)
+		require.Equal(t, AuthNoGrant, got.Status)
+		require.Equal(t, base, got.Required.ChainID)
+		require.True(t, got.Required.CapNeedsInput)
+		require.Equal(t, chain, got.PerRun.ChainID)
+		require.Equal(t, chain == base, got.PerRun.CapNeedsInput)
+		if chain == base {
+			require.Equal(t, []common.Address{common.HexToAddress(skillWETH)}, got.PerRunUnsizedTokens)
+		} else {
+			require.Empty(t, got.PerRunUnsizedTokens)
+		}
+	}
 }
 
 // An unknown transfer stays listed when the token's contract has another
@@ -439,8 +513,8 @@ func TestSimulatePerRunListsAnUnknownTransferBesideAnotherMethod(t *testing.T) {
 	require.Equal(t, "", perRunCapOf(got.PerRun, skillWETH))
 	require.Equal(t, []common.Address{common.HexToAddress(skillWETH)}, got.PerRunUnsizedTokens)
 
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	perRunObserve(report, "send", skillWETH, payee, 5)
 	got = perRunVerdict(t, skillWorkflow(task, runner), runner, 1, report, skillSepolia)
 	require.Equal(t, "5", perRunCapOf(got.PerRun, skillWETH))
@@ -467,7 +541,9 @@ func TestSimulatePerRunIsForTheSimulatedNetwork(t *testing.T) {
 		require.Equal(t, "", perRunCapOf(got.PerRun, baseUSDC), "attempt %d", attempt)
 	}
 
-	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, nil, base)
+	reports := &simulationGrantReports{}
+	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, reports, base)
+	require.Empty(t, reports.chains, "a verdict built from static nodes must not create observations")
 	require.Equal(t, base, got.Required.ChainID)
 	require.Equal(t, "9", perRunCapOf(got.PerRun, baseUSDC))
 	require.Equal(t, "", perRunCapOf(got.PerRun, skillUSDC))
@@ -487,7 +563,7 @@ func TestSimulatePerRunTellsALoopIterationFromANodeWithItsID(t *testing.T) {
 	vm.AddVar("settings", settings)
 	vm.AddVar("quote", map[string]any{"data": "13"})
 	vm.smartWalletConfig = &config.SmartWalletConfig{ChainID: skillSepolia, EthRpcUrl: "http://127.0.0.1:1"}
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	vm.sessionGrantReport = report
 	loop := loopEthNode("pay", "{{settings.items}}", "item", maxTestDestination, "7")
 	loop.Id = "pay"
@@ -506,7 +582,7 @@ func TestSimulatePerRunTellsALoopIterationFromANodeWithItsID(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, sent.Success, sent.Error)
 
-	sends := report.runSendsOn(skillSepolia)
+	sends := report.on(skillSepolia).runSends()
 	require.Len(t, sends, 2)
 	require.ElementsMatch(t, []string{"pay", "pay_iter_0"}, []string{sends[0].node, sends[1].node})
 	perRun := simulatePerRun(task, settings, skillSepolia, report, skillNow())
@@ -529,7 +605,7 @@ func TestSimulatePerRunKeepsAnUnreadNodesValue(t *testing.T) {
 	node.Id = "deposits"
 	require.NotNil(t, node.GetContractWrite().Config.MethodCalls[1].ContractAddress, "the second call's target is a template")
 
-	perRun := simulatePerRun(perRunTask(node), nil, skillSepolia, &SessionGrantReport{}, skillNow())
+	perRun := simulatePerRun(perRunTask(node), nil, skillSepolia, &simulationGrantReports{}, skillNow())
 	require.True(t, perRun.Unresolved)
 	require.NotNil(t, perRun.NativeSpendCap)
 	require.Equal(t, "14", perRun.NativeSpendCap.Amount)
@@ -545,7 +621,7 @@ func TestSimulatePerRunReadsAnExplicitZeroApprove(t *testing.T) {
 		perRunCallNode("fixed", skillUSDC, transferCalldata(payee, big.NewInt(7)), skillSepolia),
 		perRunCallNode("reset", skillUSDC, reset, skillSepolia),
 	)
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	perRunObserve(report, "fixed", skillUSDC, payee, 7)
 
 	perRun := simulatePerRun(task, nil, skillSepolia, report, skillNow())
@@ -565,10 +641,10 @@ func TestSimulatePerRunCeilingLeavesOtherAssetsSized(t *testing.T) {
 		perRunEthNode("eth", payee, "{{custom_code1.data}}"),
 		perRunUnknownTransferNode("weth", skillWETH, payee, skillSepolia),
 	)
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	perRunObserve(report, "loop1", skillUSDC, payee, 30)
-	report.observeRunNative(skillSepolia, "eth", big.NewInt(13))
+	report.on(skillSepolia).observeRunNative("eth", big.NewInt(13))
 	perRunObserve(report, "weth", skillWETH, payee, 5)
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 1, report, skillSepolia)
@@ -586,8 +662,8 @@ func TestSimulatePerRunCeilingLeavesOtherAssetsSized(t *testing.T) {
 func TestSimulatePerRunCountsAZeroSendAsReached(t *testing.T) {
 	runner := common.HexToAddress("0x000000000000000000000000000000000000005f")
 	payee := common.HexToAddress("0x000000000000000000000000000000000000000c")
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
 	perRunObserve(report, "fixed", skillUSDC, payee, 7)
 	perRunObserve(report, "dynamic", skillUSDC, payee, 0)
 
@@ -600,7 +676,7 @@ func TestSimulatePerRunCountsAZeroSendAsReached(t *testing.T) {
 // against a stubbed simulation service, then sizes one run from what it
 // sent. It returns perRun, the grant report, and how many calls the
 // simulation service received.
-func perRunSimulateWrite(t *testing.T, id string, cfg map[string]any) (*WorkflowNeed, *SessionGrantReport, int) {
+func perRunSimulateWrite(t *testing.T, id string, cfg map[string]any) (*WorkflowNeed, *simulationGrantReports, int) {
 	t.Helper()
 	const runner = "0x0000000000000000000000000000000000000052"
 	db := testutil.TestMustDB()
@@ -609,7 +685,7 @@ func perRunSimulateWrite(t *testing.T, id string, cfg map[string]any) (*Workflow
 	vm.AddVar("aa_sender", runner)
 	vm.AddVar("settings", map[string]any{"chain_id": skillSepolia, "runner": runner})
 	vm.AddVar("tokenLookup", map[string]any{"data": skillUSDC})
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	vm.sessionGrantReport = report
 	vm.tenderlyClient = NewTenderlyClient(&config.Config{TenderlyAccount: "fixture", TenderlyProject: "fixture", TenderlyAccessKey: "fixture"}, testutil.GetLogger())
 	simulated := 0
@@ -659,7 +735,7 @@ func TestSimulatePerRunCountsTheValueOfEachCall(t *testing.T) {
 	}
 	perRun, report, simulated := perRunSimulateWrite(t, "deposits", cfg)
 	require.Equal(t, 2, simulated)
-	require.Equal(t, big.NewInt(14), report.NativeSpend)
+	require.Equal(t, big.NewInt(14), report.on(skillSepolia).NativeSpend)
 	require.NotNil(t, perRun.NativeSpendCap)
 	require.Equal(t, "14", perRun.NativeSpendCap.Amount)
 
@@ -683,14 +759,14 @@ func TestSimulatePerRunReadsANodeWithAnUnreadCallFromTheRun(t *testing.T) {
 	})
 	perRun, report, simulated := perRunSimulateWrite(t, "pay", cfg)
 	require.Equal(t, 2, simulated)
-	require.Equal(t, big.NewInt(20), report.TokenSpend[common.HexToAddress(skillUSDC)])
+	require.Equal(t, big.NewInt(20), report.on(skillSepolia).TokenSpend[common.HexToAddress(skillUSDC)])
 	require.Equal(t, "20", perRunCapOf(perRun, skillUSDC))
 	require.Empty(t, perRun.UnsizedTokens)
 
 	node, err := CreateNodeFromType("contractWrite", cfg, "")
 	require.NoError(t, err)
 	node.Id = "pay"
-	notReached := simulatePerRun(perRunTask(node), nil, skillSepolia, &SessionGrantReport{}, skillNow())
+	notReached := simulatePerRun(perRunTask(node), nil, skillSepolia, &simulationGrantReports{}, skillNow())
 	require.Equal(t, "", perRunCapOf(notReached, skillUSDC))
 	require.Equal(t, []common.Address{common.HexToAddress(skillUSDC)}, notReached.UnsizedTokens)
 }
@@ -713,9 +789,9 @@ func TestSimulatePerRunGasMatchesTheCreateCheck(t *testing.T) {
 	payee := common.HexToAddress("0x0000000000000000000000000000000000000071")
 	task := perRunTask(perRunEthNode("pay", payee, "10000000000000000"))
 	task.MaxExecution = 12
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
-	report.observeRunNative(skillSepolia, "pay", big.NewInt(10_000_000_000_000_000))
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
+	report.on(skillSepolia).observeRunNative("pay", big.NewInt(10_000_000_000_000_000))
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 12, report, skillSepolia)
 	require.Equal(t, "10000000000000000", perRunEthSent(t, got.PerRun))
@@ -738,9 +814,9 @@ func TestSimulatePerRunHasNoGasOnASponsoredNetwork(t *testing.T) {
 	runner := common.HexToAddress("0x0000000000000000000000000000000000000072")
 	payee := common.HexToAddress("0x0000000000000000000000000000000000000073")
 	task := perRunTask(perRunEthNode("pay", payee, "7"))
-	report := &SessionGrantReport{}
-	report.noteNoGrant()
-	report.observeRunNative(skillSepolia, "pay", big.NewInt(7))
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).noteNoGrant()
+	report.on(skillSepolia).observeRunNative("pay", big.NewInt(7))
 	sponsored := func(engine *Engine) {
 		engine.smartWalletConfig = &config.SmartWalletConfig{
 			ChainID:                  skillSepolia,
@@ -764,8 +840,8 @@ func TestSimulatePerRunChargesATokenRunsGasToABudgetThatCapsEth(t *testing.T) {
 	withEth, _ := semanticsBudget()
 	withEth.Runner = nil
 	task := skillWriteTask("pay", "Pay", testTokenAddr.Hex(), transferCalldata(testRouterAddr, big.NewInt(100)), withEth.ChainID, 12, 0, 0)
-	report := &SessionGrantReport{}
-	report.notePolicy(withEth)
+	report := &simulationGrantReports{}
+	report.on(withEth.ChainID).notePolicy(withEth)
 
 	got := perRunVerdict(t, skillWorkflow(task, runner), runner, 12, report, withEth.ChainID)
 	require.Equal(t, "100", perRunCapOf(got.PerRun, testTokenAddr.Hex()))
@@ -775,8 +851,8 @@ func TestSimulatePerRunChargesATokenRunsGasToABudgetThatCapsEth(t *testing.T) {
 	tokensOnly, _ := semanticsBudget()
 	tokensOnly.Runner = nil
 	tokensOnly.NativeSpendCap = nil
-	report = &SessionGrantReport{}
-	report.notePolicy(tokensOnly)
+	report = &simulationGrantReports{}
+	report.on(tokensOnly.ChainID).notePolicy(tokensOnly)
 	got = perRunVerdict(t, skillWorkflow(task, runner), runner, 12, report, tokensOnly.ChainID)
 	require.Nil(t, got.PerRun.NativeSpendCap)
 	require.Nil(t, got.PerRun.NativeGasWei)
@@ -790,8 +866,8 @@ func TestSimulatePerRunPricesGasWhenAnotherChainsPolicyIsUnreadable(t *testing.T
 		perRunCallNode("sepolia", skillUSDC, transferCalldata(testRouterAddr, big.NewInt(7)), skillSepolia),
 		perRunCallNode("base", skillWETH, transferCalldata(testRouterAddr, big.NewInt(9)), base),
 	)
-	report := &SessionGrantReport{}
-	report.notePolicy(&model.SessionPolicy{ChainID: skillSepolia, NativeSpendCap: &model.NativeSpendCap{Amount: "100"}})
+	report := &simulationGrantReports{}
+	report.on(skillSepolia).notePolicy(&model.SessionPolicy{ChainID: skillSepolia, NativeSpendCap: &model.NativeSpendCap{Amount: "100"}})
 	got := perRunVerdictOn(t, func(n *Engine) {
 		require.NoError(t, n.db.Set(SessionPolicyKey(base, owner, "unreadable"), []byte("invalid")))
 	}, skillWorkflow(task, runner), runner, 1, report, skillSepolia)
@@ -830,13 +906,13 @@ func TestSimulatePerRunMarksNativeCapIncludingGasOverflowUnsized(t *testing.T) {
 }
 
 func TestSimulatePerRunSnapshotsCallDataAndValue(t *testing.T) {
-	report := &SessionGrantReport{}
+	report := &simulationGrantReports{}
 	value := big.NewInt(7)
 	data := common.FromHex(transferCalldata(testRouterAddr, big.NewInt(13)))
-	report.observeRunCalls(skillSepolia, "pay", []PlannedCall{{Target: testTokenAddr, Calldata: data, Value: value}})
+	report.on(skillSepolia).observeCalls("pay", []PlannedCall{{Target: testTokenAddr, Calldata: data, Value: value}})
 	value.SetInt64(0)
 	clear(data)
-	sends := report.runSendsOn(skillSepolia)
+	sends := report.on(skillSepolia).runSends()
 	require.Len(t, sends, 1)
 	amounts := sendAmounts(sends[0])
 	require.Equal(t, big.NewInt(7), amounts[nodeAsset{node: "pay", native: true}])

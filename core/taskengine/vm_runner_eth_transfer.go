@@ -411,7 +411,7 @@ func (p *ETHTransferProcessor) simulateNativeReserve(balance, fallbackFee *big.I
 	sized, err := preset.NativeReserveValue(balance, maxGasCost, deposit, remaining)
 	var refusal *preset.NativeReserveError
 	if errors.As(err, &refusal) && refusal.Code == preset.NativeCapBelowFeeCode && p.vm.sessionGrantReport != nil {
-		p.vm.sessionGrantReport.noteGrantMiss(formatNativeCapBelowFee(maxGasCost, remaining, policy.ID), nil)
+		p.vm.sessionGrantReport.on(p.sessionChainID()).noteGrantMiss(formatNativeCapBelowFee(maxGasCost, remaining, policy.ID), nil)
 		sized, err = preset.NativeReserveValue(balance, maxGasCost, deposit, nil)
 	}
 	if err != nil {
@@ -469,6 +469,13 @@ func addNativeReserveMetadata(metadata map[string]interface{}, sized *preset.Nat
 	}
 }
 
+func (p *ETHTransferProcessor) sessionChainID() int64 {
+	if p.smartWalletConfig.ChainID > 0 {
+		return p.smartWalletConfig.ChainID
+	}
+	return p.vm.vmDefaultChainID()
+}
+
 // sessionPolicy returns the active grant for the runner wallet, and whether
 // there was a wallet to look one up for.
 func (p *ETHTransferProcessor) sessionPolicy() (*model.SessionPolicy, bool, error) {
@@ -479,11 +486,8 @@ func (p *ETHTransferProcessor) sessionPolicy() (*model.SessionPolicy, bool, erro
 	if sender == nil {
 		return nil, false, nil
 	}
-	chainID := p.smartWalletConfig.ChainID
-	if chainID <= 0 {
-		chainID = p.vm.vmDefaultChainID()
-	}
-	policy, err := sessionPolicyForRun(p.vm.db, chainID, *p.taskOwner, *sender, p.vm.sessionGrantReport)
+	chainID := p.sessionChainID()
+	policy, err := sessionPolicyForRun(p.vm.db, chainID, *p.taskOwner, *sender, p.vm.sessionGrantReport.on(chainID))
 	if err != nil {
 		if _, ok := IsStructuredError(err); ok {
 			return nil, true, err
@@ -547,11 +551,7 @@ func (p *ETHTransferProcessor) observeRunNative(sent *big.Int) {
 	if p == nil || p.smartWalletConfig == nil || p.vm == nil || p.vm.db == nil || p.taskOwner == nil || p.vm.sessionGrantReport == nil || getAASenderAddress(p.vm) == nil {
 		return
 	}
-	chainID := p.smartWalletConfig.ChainID
-	if chainID <= 0 {
-		chainID = p.vm.vmDefaultChainID()
-	}
-	p.vm.sessionGrantReport.observeRunNative(chainID, p.vm.workflowNodeOf(p.GetTaskNode()), sent)
+	p.vm.sessionGrantReport.on(p.sessionChainID()).observeRunNative(p.vm.workflowNodeOf(p.GetTaskNode()), sent)
 }
 
 // preflightNativeSend checks checked against the grant. A grant report
@@ -562,7 +562,7 @@ func (p *ETHTransferProcessor) preflightNativeSend(destination common.Address, o
 		return nil
 	}
 	if p.vm != nil && p.vm.db != nil && p.taskOwner != nil && p.vm.sessionGrantReport != nil && getAASenderAddress(p.vm) != nil {
-		p.vm.sessionGrantReport.observeNative(destination, observed)
+		p.vm.sessionGrantReport.on(p.sessionChainID()).observeNative(destination, observed)
 	}
 	policy, lookedUp, err := p.sessionPolicy()
 	if err != nil {
@@ -571,7 +571,7 @@ func (p *ETHTransferProcessor) preflightNativeSend(destination common.Address, o
 	if !lookedUp {
 		return nil
 	}
-	report := p.vm.sessionGrantReport
+	report := p.vm.sessionGrantReport.on(p.sessionChainID())
 	if report != nil {
 		report.notePolicy(policy)
 	}

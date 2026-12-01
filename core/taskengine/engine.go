@@ -3654,7 +3654,7 @@ func (n *Engine) SimulateWorkflowWithContext(ctx context.Context, user *model.Us
 		vm.WithContext(ctx)
 	}
 	if auth := SimulateAuthFrom(ctx); auth != nil && auth.Report {
-		vm.sessionGrantReport = &SessionGrantReport{}
+		vm.sessionGrantReport = &simulationGrantReports{}
 	}
 	// Resolve AA sender for simulation ONLY if the workflow contains AA-relevant nodes
 	// (contractWrite or ethTransfer, including loop nodes with these runners).
@@ -3892,7 +3892,7 @@ func (n *Engine) SimulateWorkflowWithContext(ctx context.Context, user *model.Us
 		Index:        task.ExecutionCount,                    // Use current execution count for simulation (0-based)
 		ExecutionFee: buildExecutionFee(n.config.FeeRates),
 		Cogs:         buildCOGSFromSteps(vm.ExecutionLogs),
-		ValueFee:     buildValueFee(task.Nodes, n.config.FeeRates),
+		ValueFee:     buildValueFee(task.Nodes),
 	}
 
 	// Log execution status based on result type

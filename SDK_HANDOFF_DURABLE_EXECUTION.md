@@ -82,6 +82,10 @@ Over REST the status is the lowercase wire value **`"waiting"`** (the generated 
 
 > Note: `"waiting"` was added to the OpenAPI `ExecutionStatus` enum and the REST wire mapping together with this hand-off — before that fix a paused execution surfaced as `"pending"` over REST. Make sure your `openapi-download` is current.
 
+### Displaying the value fee in execution history
+
+Show a billed value fee only when `valueFee.enabled === true` and `valueFee.chargeAmount` is present. Display that amount with its unit. A stored V1 run may show `valueFee.fee.amount: "0.03"` with neither field. That percentage was informational and the run accrued zero value fee. Current fee results explicitly report `enabled: false` and a charge of zero wei while billing is disabled. If `valueFee` itself is absent, as on a pending run or one waiting at an `await` node, the fee result is unavailable.
+
 ---
 
 ## Ergonomic wrappers to add (recommended, matches existing DX)

@@ -52,11 +52,9 @@ func TestFeeEnumsDriftFromOpenAPI(t *testing.T) {
 			name: "ValueFee.classificationMethod",
 			openAPI: []string{
 				string(generated.RuleBased),
-				string(generated.Llm),
 			},
 			engine: []string{
 				taskengine.ClassificationMethodRuleBased,
-				taskengine.ClassificationMethodLLM,
 			},
 		},
 		{
@@ -90,30 +88,20 @@ func TestFeeEnumsDriftFromOpenAPI(t *testing.T) {
 	}
 }
 
-// TestFeeEnumsDriftCountFromGeneratedSource parses the OpenAPI-generated
-// types file directly and confirms the explicit enumeration in
-// TestFeeEnumsDriftFromOpenAPI above covers EVERY const of each typed
-// enum the spec declares — not just the ones a maintainer remembered
-// to list.
-//
-// Without this count check, OpenAPI could grow a new value (e.g. add
-// "studentDiscount" to FeeDiscountDiscountType), regen
-// aggregator/rest/generated, and the value-level drift test above
-// would keep passing — silently, because nobody added it to the
-// explicit slice. This test catches that by counting `const`
-// declarations of each typed enum and comparing to what the value
-// test enumerates.
+// Count every generated value so new OpenAPI values require an explicit
+// decision about whether the engine emits them or the SDK reserves them.
 func TestFeeEnumsDriftCountFromGeneratedSource(t *testing.T) {
+	// The published SDK includes this constant. Only ruleBased is emitted.
+	require.Equal(t, generated.ValueFeeClassificationMethod("llm"), generated.Llm)
 	fset := token.NewFileSet()
 	src := filepath.Join("..", "generated", "types.gen.go")
 	file, err := parser.ParseFile(fset, src, nil, parser.SkipObjectResolution)
 	require.NoErrorf(t, err, "failed to parse %s", src)
 
-	// Expected count per typed enum — must match the explicit slices
-	// above. Update both together.
+	// Include emitted values from the drift test and reserved SDK values.
 	targets := map[string]int{
 		"NodeCOGSCostType":             3, // gas, externalApi, walletCreation
-		"ValueFeeClassificationMethod": 2, // ruleBased, llm
+		"ValueFeeClassificationMethod": 2, // ruleBased and the reserved SDK value llm
 		"FeeDiscountDiscountType":      4, // newUser, volume, promotional, betaProgram
 	}
 	found := map[string]int{}
@@ -148,7 +136,7 @@ func TestFeeEnumsDriftCountFromGeneratedSource(t *testing.T) {
 
 	for name, expected := range targets {
 		assert.Equalf(t, expected, found[name],
-			"%s has %d const(s) in aggregator/rest/generated/types.gen.go but TestFeeEnumsDriftFromOpenAPI enumerates %d. Update BOTH the engine constants in core/taskengine/fee_enums.go AND the explicit slices in TestFeeEnumsDriftFromOpenAPI above (and bump the count in `targets`).",
+			"%s has %d generated constants, expected %d. Account for each emitted or reserved SDK value in the drift tests.",
 			name, found[name], expected,
 		)
 	}
