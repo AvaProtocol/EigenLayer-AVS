@@ -134,10 +134,8 @@ func (v *pinnedBudgetView) Nonce(ctx context.Context, wallet common.Address) (*b
 	return new(big.Int).SetBytes(out), nil
 }
 func (v *pinnedBudgetView) ValidateOwner(ctx context.Context, p *BudgetPolicyPreparation) error {
-	sw := *v.n.ResolveSmartWalletConfig(p.ChainID)
-	sw.DisableGasSponsorship = true
-	sw.AlchemyPaymasterPolicyID = ""
-	return preset.ValidateOwnerUserOpAt(ctx, &sw, p.Owner, p.Salt, &preset.PreparedOwnerUserOp{Operation: (*userop.UserOperationV07)(p.Operation), Identity: p.Identity}, new(big.Int).SetUint64(v.block.Number))
+	sw := v.n.ResolveSmartWalletConfig(p.ChainID)
+	return preset.ValidateOwnerUserOpAt(ctx, sw, p.Owner, p.Salt, &preset.PreparedOwnerUserOp{Operation: (*userop.UserOperationV07)(p.Operation), Identity: p.Identity}, new(big.Int).SetUint64(v.block.Number))
 }
 
 var budgetUserOpEvent = crypto.Keccak256Hash([]byte("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"))
@@ -191,10 +189,8 @@ func (b *defaultBudgetChangeBackend) Observe(ctx context.Context, hold *BudgetHo
 	return result, nil
 }
 func (b *defaultBudgetChangeBackend) Send(ctx context.Context, p *BudgetPolicyPreparation, op *userop.UserOperationV07) (common.Hash, error) {
-	sw := *b.n.ResolveSmartWalletConfig(p.ChainID)
-	sw.DisableGasSponsorship = true
-	sw.AlchemyPaymasterPolicyID = ""
-	return preset.SubmitOwnerUserOp(ctx, &sw, op)
+	sw := b.n.ResolveSmartWalletConfig(p.ChainID)
+	return preset.SubmitOwnerUserOp(ctx, sw, op)
 }
 
 // Explicit v1 refusal. A selector that shares ERC-20's approve signature does

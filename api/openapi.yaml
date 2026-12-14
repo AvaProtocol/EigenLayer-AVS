@@ -2456,10 +2456,17 @@ components:
           type: array
           items: { $ref: '#/components/schemas/SessionPolicyExpiryChange' }
 
+    BudgetGasFunding:
+      type: string
+      enum: [source, sponsored]
+      description: Who pays gas for the reviewed smart-wallet spending permission.
     PreparePolicyRequest:
       type: object
       required: [chainId, agentLabel]
       properties:
+        gasFunding:
+          $ref: '#/components/schemas/BudgetGasFunding'
+          description: Budget preparations default to source. A sponsored request must obtain a paymaster quote or return BUDGET_SPONSORSHIP_UNAVAILABLE.
         approvalDiscovery:
           $ref: '#/components/schemas/BudgetApprovalDiscovery'
         budget:
@@ -2468,7 +2475,7 @@ components:
             Owner totals, independent of workflow run counts. Budget signing
             requires the stored owner-operation handoff, with separate
             preparation and signing flags. It never produces a legacy
-            deferred-install signature. Signing is Sepolia-only, self-funded,
+            deferred-install signature. Signing is enabled per network
             and subject to the configurable maximum fee (default 0.005 ETH).
         chainId: { $ref: '#/components/schemas/ChainId' }
         agentLabel:
@@ -2898,15 +2905,16 @@ components:
         Budget preparations use owner_operation and omit legacy digest and
         typedData. Preparation and first submission have separate feature flags,
         off by default. With signing enabled, signature-only first submission
-        relays the exact stored owner operation on Sepolia. The owner
-        personal_signs the 32 raw bytes of userOpHash. Submission is self-funded
-        and fee capped; repeat submissions reconcile without rebroadcasting.
+        relays the exact stored owner operation. The owner personal_signs the
+        32 raw bytes of userOpHash, including the quoted paymaster when sponsored.
+        Both funding modes are fee capped; repeat submissions reconcile without rebroadcasting.
       properties:
         kind: { type: string, enum: [deferred_action, owner_operation] }
         preparationId: { $ref: '#/components/schemas/Ulid' }
         userOp: { $ref: '#/components/schemas/OwnerUserOperationV07' }
         userOpHash: { $ref: '#/components/schemas/Bytes32' }
-        maxFeeWei: { type: string, pattern: '^[0-9]+$' }
+        gasFunding: { $ref: '#/components/schemas/BudgetGasFunding' }
+        maxFeeWei: { type: string, pattern: '^[0-9]+$', description: Maximum operation fee including gas covered by a sponsor. }
         expiresAt: { type: integer, format: int64 }
         signingMethod: { type: string, enum: [personal_sign] }
         entryPoint: { $ref: '#/components/schemas/EthereumAddress' }
@@ -4295,7 +4303,7 @@ paths:
         exact operation. Repeat calls reconcile the hash without rebroadcasting.
         Rejected or unknown sends keep the hold until the nonce is consumed.
         Successful inclusion stays submitted until reset proof passes; activation
-        and hold release are atomic. Signing is self-funded and fee capped.
+        and hold release are atomic. The fee ceiling applies to both sponsored and wallet-funded installs.
         An outstanding legacy signature found by the submit-time recheck returns
         409 BUDGET_LEGACY_GRANT_PENDING with legacyGrantDeadline, the latest
         outstanding signature deadline in unix milliseconds.

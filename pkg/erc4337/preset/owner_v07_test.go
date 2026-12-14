@@ -420,6 +420,51 @@ func TestOwnerSponsorshipIsFinalizedBeforeSigning(t *testing.T) {
 	require.Zero(t, f.sendCount)
 }
 
+func TestSponsoredFirstUseWithZeroBalance(t *testing.T) {
+	for _, chainID := range []int64{130, 4663} {
+		t.Run(fmt.Sprint(chainID), func(t *testing.T) {
+			f, sw := newOwnerRPCFixture(t)
+			sw.ChainID, f.chainID = chainID, chainID
+			sw.DisableGasSponsorship = false
+			sw.BundlerProvider = config.BundlerProviderAlchemy
+			sw.AlchemyPaymasterPolicyID = "test-policy"
+			f.deployed, f.balance = false, "0x0"
+			key, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			f.owner = crypto.PubkeyToAddress(key.PublicKey)
+			ctx := context.Background()
+			rpcClient, err := rpc.DialContext(ctx, sw.EthRpcUrl)
+			require.NoError(t, err)
+			defer rpcClient.Close()
+			chain := ethclient.NewClient(rpcClient)
+			batch := OwnerBatch{Calls: ownerTestCalls()}
+			packed, err := aa.PackExecuteBatchMAv2(batch.Calls)
+			require.NoError(t, err)
+			prepared, err := newOwnerOperation(ctx, chain, sw, f.owner, f.sender, big.NewInt(0), packed)
+			require.NoError(t, err)
+			op := prepared.Operation
+			require.NotNil(t, op.Factory)
+			require.NoError(t, pricePreparedOwnerBatch(ctx, chain, rpcClient, op, sw, batch, nil))
+			require.NoError(t, checkOwnerPrefund(ctx, chain, op))
+			require.NotNil(t, op.Paymaster)
+			hash, err := op.GetUserOpHash(EntryPointV07(), big.NewInt(chainID))
+			require.NoError(t, err)
+			sig, err := crypto.Sign(accounts.TextHash(hash.Bytes()), key)
+			require.NoError(t, err)
+			op.Signature, err = FrameOwnerSignature(hash, sig, f.owner)
+			require.NoError(t, err)
+			f.expectedHash = hash.Hex()
+			accepted, err := SendUserOpV07(ctx, rpcClient, op, EntryPointV07())
+			require.NoError(t, err)
+			require.Equal(t, hash, accepted)
+			require.Equal(t, op.Paymaster.Hex(), f.sent["paymaster"])
+			require.Equal(t, hexutil.Encode(op.PaymasterData), f.sent["paymasterData"])
+			require.Equal(t, op.Factory.Hex(), f.sent["factory"])
+			require.Equal(t, 1, f.sendCount)
+		})
+	}
+}
+
 func TestBudgetSelfFundedOwnerPricingNeverSponsorsOrSends(t *testing.T) {
 	for _, deployed := range []bool{false, true} {
 		for _, balance := range []string{"0x0", "0x1", "0xde0b6b3a7640000"} {

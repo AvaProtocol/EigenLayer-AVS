@@ -91,6 +91,7 @@ type SessionPolicyInput struct {
 	// ignore Permissions until the merge replaces them.
 	Addition *PolicyAddition
 	// Budget is never echoed through the stateless signature route.
+	GasFunding        string
 	Budget            *WalletBudgetInput
 	ApprovalDiscovery *BudgetApprovalDiscovery
 	// ExpiresInSeconds is the new automation's horizon when Addition is
@@ -344,6 +345,9 @@ func (n *Engine) PrepareSessionPolicy(user *model.User, in SessionPolicyInput) (
 func (n *Engine) PrepareSessionPolicyWithContext(ctx context.Context, user *model.User, in SessionPolicyInput) (*PreparedSessionGrant, error) {
 	if in.Budget != nil || in.ApprovalDiscovery != nil {
 		return n.prepareBudgetPolicy(ctx, user, in)
+	}
+	if in.GasFunding != "" {
+		return nil, budgetInputError("gasFunding requires a budget preparation")
 	}
 	if in.ExpiresInSeconds < 0 || in.ExpiresInSeconds > MaxSessionExpiresInSeconds {
 		return nil, &PolicyValidationError{Cause: fmt.Errorf("expiresInSeconds must be between 0 and %d", MaxSessionExpiresInSeconds)}

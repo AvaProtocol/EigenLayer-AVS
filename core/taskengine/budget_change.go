@@ -216,7 +216,7 @@ func validateStoredBudgetChange(p *BudgetPolicyPreparation) error {
 	if e != nil {
 		return e
 	}
-	_, hash, e := validateBudgetOwnerOperation(&preset.PreparedOwnerUserOp{Operation: op}, p.Wallet, p.ChainID, calls)
+	_, hash, e := validateBudgetOwnerOperation(&preset.PreparedOwnerUserOp{Operation: op}, p.Wallet, p.ChainID, calls, p.Sponsored)
 	if e != nil || hash != p.UserOpHash || preset.MaxOwnerGasCost(op).String() != p.MaxFeeWei {
 		return fmt.Errorf("%w: budget review integrity check failed", ErrBudgetReadUnavailable)
 	}
@@ -270,6 +270,9 @@ func (n *Engine) SubmitBudgetPolicyPreparation(ctx context.Context, user *model.
 	if p.State == ownerSubmissionPrepared {
 		if e = n.requireBudgetSigning(chain); e != nil {
 			return nil, e
+		}
+		if p.Sponsored && n.ResolveSmartWalletConfig(chain).SponsorshipPolicyID() == "" {
+			return nil, budgetSponsorshipUnavailable()
 		}
 	}
 	framed, e := preset.FrameOwnerSignature(p.UserOpHash, signature, user.Address)
@@ -375,6 +378,9 @@ func (n *Engine) SubmitBudgetPolicyPreparation(ctx context.Context, user *model.
 			p.State = ownerSubmissionRejected
 		}
 		p.Reason = "The operation could not be confirmed as accepted. Ava's runs remain paused; replace or cancel it."
+		if p.Sponsored && p.State == ownerSubmissionRejected && strings.Contains(strings.ToUpper(sendErr.Error()), "AA32") {
+			p.Reason = "The paymaster quote is outside its signing window. Review and sign a replacement for a fresh quote."
+		}
 	} else if hash != p.UserOpHash {
 		p.Reason = "Relay returned a different hash. Ava's runs remain paused while inclusion is checked."
 	} else {
