@@ -23,12 +23,14 @@ const (
 	platformSecretMoralisAPIKey   = "moralis_api_key"
 	platformSecretGoplusAppKey    = "goplus_app_key"
 	platformSecretGoplusAppSecret = "goplus_app_secret"
+	platformSecretZerionAPIKey    = "zerion_api_key"
 )
 
 var platformSecretNames = map[string]struct{}{
 	platformSecretMoralisAPIKey:   {},
 	platformSecretGoplusAppKey:    {},
 	platformSecretGoplusAppSecret: {},
+	platformSecretZerionAPIKey:    {},
 }
 
 // isPlatformSecretName is case-insensitive, matching the ap_ prefix rule

@@ -112,7 +112,8 @@ var chainIDMap = map[string]string{
 	"137":         "polygon",
 	"0x89":        "polygon",
 	// Unichain / Robinhood / Hyperliquid are not in Moralis Data API —
-	// do not add aliases that would 400.
+	// do not add aliases that would 400. Zerion serves them
+	// (zerionChainIDMap in vm_runner_balance_zerion.go).
 }
 
 // normalizeChainID converts various chain identifier formats to Moralis chain name
@@ -286,29 +287,43 @@ func (v *VM) runBalance(taskNode *avsproto.TaskNode) (*avsproto.Execution_Step, 
 		return executionLogStep, err
 	}
 
-	// Normalize chain to Moralis format
-	moralisChain, err := normalizeChainID(chain)
-	if err != nil {
+	// Moralis serves the chains it indexes; Zerion serves Unichain, Robinhood
+	// Chain and HyperEVM, which Moralis doesn't (vm_runner_balance_zerion.go).
+	var balances []interface{}
+	moralisChain, moralisErr := normalizeChainID(chain)
+	zerionChain, isZerionChain := normalizeZerionChain(chain)
+	switch {
+	case moralisErr == nil:
+		// Get Moralis API key from macro secrets (global package variable set by SetMacroSecrets)
+		moralisAPIKey := ""
+		if macroSecrets != nil {
+			moralisAPIKey = macroSecrets[platformSecretMoralisAPIKey]
+		}
+		if moralisAPIKey == "" {
+			err = fmt.Errorf("moralis API key is not configured in macros.secrets")
+			logBuilder.WriteString(fmt.Sprintf("Error: %v\n", err))
+			return executionLogStep, err
+		}
+		// Note: If client specifies tokenAddresses, we need a two-phase approach:
+		// 1. Get all tokens first (to include native token)
+		// 2. If any requested addresses are missing, query them specifically
+		balances, err = v.fetchMoralisBalancesWithFiltering(address, moralisChain, moralisAPIKey, config)
+	case isZerionChain:
+		zerionAPIKey := ""
+		if macroSecrets != nil {
+			zerionAPIKey = macroSecrets[platformSecretZerionAPIKey]
+		}
+		if zerionAPIKey == "" {
+			err = fmt.Errorf("zerion API key is not configured in macros.secrets")
+			logBuilder.WriteString(fmt.Sprintf("Error: %v\n", err))
+			return executionLogStep, err
+		}
+		balances, err = v.fetchZerionBalancesWithFiltering(address, zerionChain, zerionAPIKey, config)
+	default:
+		err = moralisErr
 		logBuilder.WriteString(fmt.Sprintf("Error: %v\n", err))
 		return executionLogStep, err
 	}
-
-	// Get Moralis API key from macro secrets (global package variable set by SetMacroSecrets)
-	moralisAPIKey := ""
-	if macroSecrets != nil {
-		moralisAPIKey = macroSecrets[platformSecretMoralisAPIKey]
-	}
-	if moralisAPIKey == "" {
-		err = fmt.Errorf("moralis API key is not configured in macros.secrets")
-		logBuilder.WriteString(fmt.Sprintf("Error: %v\n", err))
-		return executionLogStep, err
-	}
-
-	// Fetch balances from Moralis
-	// Note: If client specifies tokenAddresses, we need a two-phase approach:
-	// 1. Get all tokens first (to include native token)
-	// 2. If any requested addresses are missing, query them specifically
-	balances, err := v.fetchMoralisBalancesWithFiltering(address, moralisChain, moralisAPIKey, config)
 	if err != nil {
 		err = fmt.Errorf("failed to fetch balances: %w", err)
 		logBuilder.WriteString(fmt.Sprintf("Error: %v\n", err))
