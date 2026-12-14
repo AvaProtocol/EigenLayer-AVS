@@ -282,10 +282,6 @@ type VM struct {
 	// see a consistent view. Nil when not in simulation mode.
 	simulationState *SimulationStateMap
 
-	// executionFeeWei is the platform fee (converted from USD to WEI) to be collected
-	// atomically in the UserOp. Set by executor before node execution. Nil = no fee.
-	executionFeeWei *big.Int
-
 	// chainConfigResolver returns the SmartWalletConfig for a given chain_id.
 	// Used by chain-specific node runners (ContractRead/Write, ETHTransfer) to honor
 	// per-node chain_id overrides. When nil or called with 0, callers fall back to

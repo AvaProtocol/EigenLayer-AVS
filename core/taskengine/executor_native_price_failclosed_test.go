@@ -1,18 +1,25 @@
 package taskengine
 
 import (
+	"math/big"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/AvaProtocol/EigenLayer-AVS/core/config"
 	"github.com/AvaProtocol/EigenLayer-AVS/core/testutil"
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
+	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/preset"
+	"github.com/AvaProtocol/EigenLayer-AVS/pkg/logger"
 	avsproto "github.com/AvaProtocol/EigenLayer-AVS/protobuf"
 	"github.com/AvaProtocol/EigenLayer-AVS/storage"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 func TestBillableExecutionChainIDs(t *testing.T) {
@@ -70,7 +77,7 @@ func newBillingExecutor(t *testing.T, withPriceService bool, extraChainIDs ...in
 	if aggConfig.FeeRates == nil {
 		aggConfig.FeeRates = config.GetDefaultFeeRatesConfig()
 	}
-	aggConfig.FeeRates.ExecutionFeeUSD = 0.02
+	aggConfig.FeeRates.ExecutionFeeUSD = 0
 	aggConfig.FeeRates.CreditLimitUSD = 100.0
 	if len(extraChainIDs) > 0 {
 		aggConfig.IsGateway = true
@@ -78,10 +85,12 @@ func newBillingExecutor(t *testing.T, withPriceService bool, extraChainIDs ...in
 			{ChainID: 1, Name: "ethereum", SmartWallet: aggConfig.SmartWallet},
 		}
 		for _, id := range extraChainIDs {
+			walletConfig := *aggConfig.SmartWallet
+			walletConfig.ChainID = id
 			chains = append(chains, &config.ChainConfig{
 				ChainID:     id,
 				Name:        "extra",
-				SmartWallet: aggConfig.SmartWallet,
+				SmartWallet: &walletConfig,
 			})
 		}
 		aggConfig.Chains = chains
@@ -121,49 +130,73 @@ func manualCustomCodeTask(owner, wallet, taskID string) *model.Workflow {
 	}}
 }
 
-func hyperliquidWriteTask(owner, wallet, taskID string) *model.Workflow {
-	task := manualCustomCodeTask(owner, wallet, taskID)
-	task.Nodes = []*avsproto.TaskNode{{
-		Id: "write1", Name: "write", Type: avsproto.NodeType_NODE_TYPE_CONTRACT_WRITE,
+func TestExecutor_HyperliquidRunsWithoutExecutionFeePrice(t *testing.T) {
+	const chainID = int64(ChainIDHyperliquidMainnet)
+	owner := common.HexToAddress("0x11")
+	runner := common.HexToAddress("0x22")
+	write := &avsproto.TaskNode{
+		Id: "node1", Name: "approve", Type: avsproto.NodeType_NODE_TYPE_CONTRACT_WRITE,
 		TaskType: &avsproto.TaskNode_ContractWrite{ContractWrite: &avsproto.ContractWriteNode{
 			Config: &avsproto.ContractWriteNode_Config{
-				ContractAddress: "0x0000000000000000000000000000000000000001",
-				ChainId:         int64(ChainIDHyperliquidMainnet),
+				ChainId:         chainID,
+				ContractAddress: "0x5555555555555555555555555555555555555555",
+				ContractAbi: helperConvertJSONABIToProtobuf(t, `[{
+					"type":"function","name":"approve",
+					"inputs":[{"type":"address","name":"spender"},{"type":"uint256","name":"value"}],
+					"outputs":[{"type":"bool"}]
+				}]`),
+				MethodCalls: []*avsproto.ContractWriteNode_MethodCall{
+					{MethodName: "approve", MethodParams: []string{runner.Hex(), "0"}},
+				},
 			},
 		}},
-	}}
-	task.Edges = []*avsproto.TaskEdge{{Id: "edge1", Source: "trigger1", Target: "write1"}}
-	return task
-}
+	}
+	transfer := &avsproto.TaskNode{
+		Id: "node1", Name: "transfer", Type: avsproto.NodeType_NODE_TYPE_ETH_TRANSFER,
+		TaskType: &avsproto.TaskNode_EthTransfer{EthTransfer: &avsproto.ETHTransferNode{
+			Config: &avsproto.ETHTransferNode_Config{
+				ChainId: chainID, Destination: runner.Hex(), Amount: "1",
+			},
+		}},
+	}
 
-func TestExecutor_FailClosed_HyperliquidWriteOnEthDefault(t *testing.T) {
-	executor := newBillingExecutor(t, true)
-	task := hyperliquidWriteTask("", "", "fail-closed-hype-write")
+	for _, tc := range []struct {
+		node             *avsproto.TaskNode
+		withPriceService bool
+	}{
+		{write, true},
+		{transfer, false},
+	} {
+		t.Run(tc.node.Name, func(t *testing.T) {
+			executor := newBillingExecutor(t, tc.withPriceService, chainID)
+			server := httptest.NewServer(rpc.NewServer())
+			t.Cleanup(server.Close)
+			executor.engine.ResolveSmartWalletConfig(chainID).EthRpcUrl = server.URL
+			storeWalletFixture(executor.db, int64(1), owner, &model.SmartWallet{Address: &runner})
+			task := manualCustomCodeTask(owner.Hex(), runner.Hex(), "no-fee-"+tc.node.Name)
+			task.Nodes[0] = tc.node
+			settings, err := structpb.NewValue(map[string]any{"name": "test", "runner": runner.Hex(), "chain_id": float64(chainID)})
+			require.NoError(t, err)
+			task.InputVariables = map[string]*structpb.Value{"settings": settings}
 
-	execution, err := executor.RunTask(task, &QueueExecutionData{
-		TriggerType: avsproto.TriggerType_TRIGGER_TYPE_MANUAL,
-		ExecutionID: ulid.Make().String(),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, execution)
-	assert.Equal(t, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, execution.Status)
-	assert.Contains(t, execution.Error, "no live native USD price")
-	assert.Contains(t, execution.Error, "999")
-}
-
-func TestExecutor_FailClosed_NilPriceServiceHyperliquidWrite(t *testing.T) {
-	executor := newBillingExecutor(t, false)
-	task := hyperliquidWriteTask("", "", "fail-closed-nil-ps")
-
-	execution, err := executor.RunTask(task, &QueueExecutionData{
-		TriggerType: avsproto.TriggerType_TRIGGER_TYPE_MANUAL,
-		ExecutionID: ulid.Make().String(),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, execution)
-	assert.Equal(t, avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED, execution.Status)
-	assert.Contains(t, execution.Error, "no live native USD price")
-	assert.Contains(t, execution.Error, "999")
+			var submittedChain int64
+			previous := sendUserOpAuto
+			t.Cleanup(func() { sendUserOpAuto = previous })
+			sendUserOpAuto = func(cfg *config.SmartWalletConfig, _ common.Address, _ []byte, _ *common.Address, _ *big.Int, _ logger.Logger) (*preset.SentUserOp, *types.Receipt, error) {
+				submittedChain = cfg.ChainID
+				return wellFormedUserOp(runner), minedReceipt(1), nil
+			}
+			run, err := executor.RunTask(task, &QueueExecutionData{
+				TriggerType: avsproto.TriggerType_TRIGGER_TYPE_MANUAL,
+				ExecutionID: ulid.Make().String(),
+			})
+			require.NoError(t, err)
+			require.Equal(t, avsproto.ExecutionStatus_EXECUTION_STATUS_SUCCESS, run.Status, run.Error)
+			require.Equal(t, chainID, submittedChain)
+			require.Equal(t, "0.000000", run.GetExecutionFee().GetAmount())
+			require.Equal(t, "USD", run.GetExecutionFee().GetUnit())
+		})
+	}
 }
 
 func TestExecutor_FailClosed_OffchainTaskDoesNotFailClosed(t *testing.T) {
