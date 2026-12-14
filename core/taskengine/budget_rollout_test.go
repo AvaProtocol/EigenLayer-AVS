@@ -59,3 +59,19 @@ func TestBudgetResetQualifiedDeploymentsRemainAuthoritative(t *testing.T) {
 		require.ErrorContains(t, err, "approval scan")
 	}
 }
+
+// On these two networks every catalog token has passed the fork proof.
+// Require an explicit qualification decision when either catalog changes.
+func TestBudgetResetTokensMatchExpansionChainCatalogs(t *testing.T) {
+	loadTokenCatalog(nil)
+	tokenCatalogMutex.RLock()
+	defer tokenCatalogMutex.RUnlock()
+	for _, chain := range []uint64{ChainIDUnichainMainnet, ChainIDRobinhoodMainnet} {
+		var catalog []common.Address
+		for addr := range tokenCatalog[chain] {
+			catalog = append(catalog, common.HexToAddress(addr))
+		}
+		require.NotEmpty(t, catalog, "missing catalog for chain %d", chain)
+		require.ElementsMatch(t, catalog, budgetAutomaticResetTokens[int64(chain)], "qualified reset tokens for chain %d", chain)
+	}
+}

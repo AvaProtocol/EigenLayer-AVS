@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AvaProtocol/EigenLayer-AVS/core/chainio/aa"
+	"github.com/AvaProtocol/EigenLayer-AVS/core/config"
 	"github.com/AvaProtocol/EigenLayer-AVS/core/testutil"
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -47,40 +48,47 @@ func TestBudgetAtomicResetAndInstall_MainnetForks(t *testing.T) {
 	sessionKey, err := crypto.HexToECDSA(strings.Repeat("0", 61) + "b0b") // public fork-only key
 	require.NoError(t, err)
 	for _, network := range []struct {
-		chain          int64
-		rpcEnv         string
-		alchemyNetwork string
+		chain       int64
+		rpcEnv      string
+		blockNumber int64
 	}{
-		{1, "ETHEREUM_RPC_URL", "eth-mainnet"},
-		{8453, "BASE_RPC_URL", "base-mainnet"},
-		{130, "UNICHAIN_RPC_URL", "unichain-mainnet"},
-		{4663, "ROBINHOOD_RPC_URL", "robinhood-mainnet"},
+		{1, "ETHEREUM_RPC_URL", 26_437_089},
+		{8453, "BASE_RPC_URL", 58_780_333},
+		{130, "UNICHAIN_RPC_URL", 66_528_187},
+		{4663, "ROBINHOOD_RPC_URL", 138_094_680},
 	} {
 		t.Run(fmt.Sprint(network.chain), func(t *testing.T) {
 			url := os.Getenv(network.rpcEnv)
-			if url == "" && os.Getenv("ALCHEMY_API_KEY") != "" {
-				url = "https://" + network.alchemyNetwork + ".g.alchemy.com/v2/" + os.Getenv("ALCHEMY_API_KEY")
+			if url == "" {
+				cfg := config.SmartWalletConfig{ChainID: network.chain, AlchemyAPIKey: os.Getenv("ALCHEMY_API_KEY")}
+				var err error
+				url, err = cfg.ActiveBundlerURL()
+				require.NoError(t, err, "configure %s or ALCHEMY_API_KEY", network.rpcEnv)
 			}
-			require.NotEmpty(t, url, network.rpcEnv+" is required")
-			checkRPC := func(err error) {
+			checkRPC := func(operation string, err error) {
 				t.Helper()
 				if err != nil {
-					require.FailNow(t, strings.ReplaceAll(err.Error(), url, "[RPC URL]"))
+					t.Fatalf("%s on chain %d at block %d (%s or Alchemy): %s", operation, network.chain, network.blockNumber, network.rpcEnv, strings.ReplaceAll(err.Error(), url, "[RPC URL]"))
 				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
 			client, err := ethclient.DialContext(ctx, url)
-			checkRPC(err)
+			checkRPC("connect to fork RPC", err)
 			defer client.Close()
 			chain, err := client.ChainID(ctx)
-			checkRPC(err)
+			checkRPC("read eth_chainId", err)
 			require.EqualValues(t, network.chain, chain.Int64(), "wrong-chain RPC cannot qualify a deployment")
-			header, err := client.HeaderByNumber(ctx, nil)
-			checkRPC(err)
-			salt := big.NewInt(time.Now().UnixNano())
-			wallet, err := aa.GetSenderAddressMAv2WithContext(ctx, client, owner, salt)
-			checkRPC(err)
+			block := big.NewInt(network.blockNumber)
+			header, err := client.HeaderByNumber(ctx, block)
+			checkRPC("read pinned header", err)
+			require.Equal(t, network.blockNumber, header.Number.Int64(), "RPC returned the wrong fork block")
+			// HooksFor validates expiry against wall time. Keep fixture calldata
+			// stable even when the fork is replayed long after the pinned block.
+			validUntil := time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+			salt := big.NewInt(0xa11ce)
+			wallet, err := aa.GetSenderAddressMAv2At(ctx, client, owner, salt, block)
+			checkRPC("read pinned MA v2 factory", err)
 			spender := common.HexToAddress("0x2222222222222222222222222222222222222222")
 			// One forge run per batch: every case travels in one environment
 			// variable, and the full catalog would exceed the OS argument limit.
@@ -97,7 +105,7 @@ func TestBudgetAtomicResetAndInstall_MainnetForks(t *testing.T) {
 						AllowedActions: []model.AllowedAction{{Target: &token, Selectors: []string{selectorApprove, selectorTransfer}}},
 						SpendCap:       &model.ERC20SpendCap{Token: &token, Amount: "500"},
 						NativeSpendCap: &model.NativeSpendCap{Amount: "1000000000000000000"},
-						ValidUntilMs:   int64(header.Time+86400) * 1000,
+						ValidUntilMs:   validUntil.UnixMilli(),
 					}
 					hooks, err := permissions.HooksFor(entity)
 					require.NoError(t, err)
