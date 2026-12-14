@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chain: [1, 8453]
+        chain: [1, 8453, 130, 4663]
     env:
       ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
       WALLET_BUDGET_MAINNET_FORK: "1"

@@ -164,6 +164,17 @@ func budgetDiscoveryCovers(d *BudgetApprovalDiscovery, permissions SessionPermis
 	return true
 }
 
+// Studio signs the source along with the inventory. Chains without Moralis
+// approval coverage require their ERC-20 Approval event history instead.
+func budgetDiscoverySource(chainID int64) string {
+	switch chainID {
+	case int64(ChainIDUnichainMainnet), int64(ChainIDRobinhoodMainnet):
+		return "erc20_approval_logs"
+	default:
+		return "moralis"
+	}
+}
+
 //nolint:gocyclo // Scope, freshness, completeness and canonical EIP-712 signature checks are all mandatory.
 func verifyBudgetDiscovery(d *BudgetApprovalDiscovery, owner, wallet, signer common.Address, chainID int64, now time.Time) ([]BudgetApprovalPair, error) {
 	refused := func(detail string) ([]BudgetApprovalPair, error) {
@@ -172,7 +183,7 @@ func verifyBudgetDiscovery(d *BudgetApprovalDiscovery, owner, wallet, signer com
 	if d == nil || signer == (common.Address{}) {
 		return refused("Fresh approval discovery from the trusted backend is required.")
 	}
-	if d.Owner != owner || d.Wallet != wallet || d.ChainID != chainID || d.Source != "moralis" || d.FetchedAt <= 0 || d.FetchedAt > now.UnixMilli() || now.UnixMilli()-d.FetchedAt > budgetDiscoveryMaxAge.Milliseconds() {
+	if d.Owner != owner || d.Wallet != wallet || d.ChainID != chainID || d.Source != budgetDiscoverySource(chainID) || d.FetchedAt <= 0 || d.FetchedAt > now.UnixMilli() || now.UnixMilli()-d.FetchedAt > budgetDiscoveryMaxAge.Milliseconds() {
 		return refused("Approval discovery does not match this owner, wallet and chain, or is stale.")
 	}
 	pairs, err := canonicalBudgetPairs(d.Candidates)

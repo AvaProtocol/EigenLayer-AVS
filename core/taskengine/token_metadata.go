@@ -247,7 +247,11 @@ func whitelistFileForChain(chainID uint64) (filename string, skip bool) {
 		return "base-sepolia.json", false
 	case ChainIDBNBMainnet:
 		return "bnb-mainnet.json", false
-	case ChainIDArbitrumOne, ChainIDOptimismMainnet, ChainIDUnichainMainnet, ChainIDRobinhoodMainnet, ChainIDPolygonMainnet, ChainIDHyperliquidMainnet:
+	case ChainIDUnichainMainnet:
+		return "unichain.json", false
+	case ChainIDRobinhoodMainnet:
+		return "robinhood.json", false
+	case ChainIDArbitrumOne, ChainIDOptimismMainnet, ChainIDPolygonMainnet, ChainIDHyperliquidMainnet:
 		return "", true
 	default:
 		// Unknown chain: skip, don't inherit Ethereum's list. A CREATE2

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "0xf177d86a28b520e3e396e4f3b96cd8e72d7dabd8",
+    "name": "Uniswap",
+    "symbol": "UNI",
+    "decimals": 18
+  },
+  {
+    "id": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    "name": "Global Dollar",
+    "symbol": "USDG",
+    "decimals": 6
+  },
+  {
+    "id": "0x0bd7d308f8e1639fab988df18a8011f41eacad73",
+    "name": "WETH",
+    "symbol": "WETH",
+    "decimals": 18
+  }
+]

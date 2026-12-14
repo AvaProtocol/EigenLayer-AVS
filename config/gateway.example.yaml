@@ -25,8 +25,9 @@ wallet_budget_discovery_signer: ""
 # Owner-signed budget changes. Keep off until the live release gates and
 # discovery canary pass. No paymaster; the wallet pays network fees.
 wallet_budget_signing_enabled: false
-# Omitted/empty defaults to Sepolia. Ethereum (1) and Base (8453) are explicit
-# rollout opt-ins after their live bundler canaries. Unproved chains fail closed.
+# Omitted/empty defaults to Sepolia. To enable qualified mainnets, list their
+# IDs explicitly: Ethereum (1), Base (8453), Unichain (130), Robinhood (4663).
+# Test each new chain in a canary before adding it to the production list.
 wallet_budget_signing_chains: [11155111]
 # Optional public retired signer identities, scoped by chain. Recognized grants
 # still block budgets and require owner-directed removal; never a trust bypass.

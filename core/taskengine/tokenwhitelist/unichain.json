@@ -1,0 +1,50 @@
+[
+  {
+    "id": "0x8d58c0c60b8d6b88fa98b291a646db34d0f98258",
+    "name": "RLUSD",
+    "symbol": "RLUSD",
+    "decimals": 18
+  },
+  {
+    "id": "0x8f187aa05619a017077f5308904739877ce9ea21",
+    "name": "Uniswap",
+    "symbol": "UNI",
+    "decimals": 18
+  },
+  {
+    "id": "0x9151434b16b9763660705744891fa906f660ecc5",
+    "name": "USD₮0",
+    "symbol": "USD₮0",
+    "decimals": 6
+  },
+  {
+    "id": "0x078d782b760474a361dda0af3839290b0ef57ad6",
+    "name": "USDC",
+    "symbol": "USDC",
+    "decimals": 6
+  },
+  {
+    "id": "0x7e10036acc4b56d4dfca3b77810356ce52313f9c",
+    "name": "USDS Stablecoin",
+    "symbol": "USDS",
+    "decimals": 18
+  },
+  {
+    "id": "0x7dcc39b4d1c53cb31e1abc0e358b43987fef80f7",
+    "name": "Wrapped eETH",
+    "symbol": "weETH",
+    "decimals": 18
+  },
+  {
+    "id": "0x4200000000000000000000000000000000000006",
+    "name": "Wrapped Ether",
+    "symbol": "WETH",
+    "decimals": 18
+  },
+  {
+    "id": "0xc02fe7317d4eb8753a02c35fe019786854a92001",
+    "name": "Wrapped liquid staked Ether 2.0",
+    "symbol": "wstETH",
+    "decimals": 18
+  }
+]
