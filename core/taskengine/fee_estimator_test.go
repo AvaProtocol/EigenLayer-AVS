@@ -357,6 +357,27 @@ func (estimateFeeTestChain) CodeAt(context.Context, common.Address) ([]byte, err
 	return []byte{1}, nil
 }
 
+func TestEstimateFees_ExplicitZeroExecutionFee(t *testing.T) {
+	log, err := sdklogging.NewZapLogger(sdklogging.Development)
+	require.NoError(t, err)
+	chain := &estimateFeeTestChain{stubCreationChainReader{gasPrice: big.NewInt(1)}}
+	rates := config.GetDefaultFeeRatesConfig()
+	rates.ExecutionFeeUSD = 0
+	estimator := NewFeeEstimatorWithChainReader(log, chain, nil, nil, nil, rates)
+
+	quote, err := estimator.EstimateFees(context.Background(), &avsproto.EstimateFeesReq{
+		Runner:  common.HexToAddress("0x01").Hex(),
+		Trigger: &avsproto.TaskTrigger{Type: avsproto.TriggerType_TRIGGER_TYPE_MANUAL},
+		Nodes: []*avsproto.TaskNode{
+			{Id: "write", TaskType: &avsproto.TaskNode_ContractWrite{ContractWrite: &avsproto.ContractWriteNode{}}},
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, quote.Success, quote.Error)
+	require.Equal(t, "0.000000", quote.GetExecutionFee().GetAmount())
+	require.Equal(t, "USD", quote.GetExecutionFee().GetUnit())
+}
+
 func TestEstimateFeesResp_Format(t *testing.T) {
 	logger, err := sdklogging.NewZapLogger(sdklogging.Development)
 	require.NoError(t, err)

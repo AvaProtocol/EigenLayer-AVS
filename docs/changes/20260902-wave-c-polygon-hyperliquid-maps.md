@@ -5,6 +5,8 @@
 - **Branch**: feat/wave-c-polygon-hyperliquid-maps
 - **Related**: avs-infra `docs/changes/20260902-chain-expansion-wave-c-polygon-hyperliquid.md`
 
+The [December execution-fee change](20261204-zero-execution-fee.md) supersedes the native-price requirement for starting a write. The credit-limit rule below still applies to existing balances.
+
 ## Problem
 
 Wave C adds Polygon PoS (137) and Hyperliquid EVM (999). Alchemy `999 → hyperliquid-mainnet` was already mapped; `137 → polygon-mainnet` was not, so `ActiveBundlerURL` would hard-error at send time. Go maps still treated 137/999 as unknown for `GetNetworkName`, block-trigger floor, Moralis slugs, and native-token metadata (always ETH).

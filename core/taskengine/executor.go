@@ -374,40 +374,6 @@ func (x *WorkflowExecutor) runTaskWithBudgetLease(ctx context.Context, task *mod
 
 	vm.WithLogger(x.logger).WithDb(x.db)
 
-	// Convert execution fee (USD) → Wei and set on VM for UserOp injection.
-	// Gate on the UserOp chain(s), not the gateway default: a contract-write
-	// on 999 in an ETH-default gateway must fail closed, not convert ETH and
-	// proceed. Nil priceService (no Moralis key) is still fail-closed for
-	// unpriceable natives. BNB/POL stay fail-open on a Moralis outage.
-	var unbilledNativeErr error
-	feeChainID := int64(0)
-	if x.smartWalletConfig != nil {
-		feeChainID = x.smartWalletConfig.ChainID
-	}
-	billableChains := billableExecutionChainIDs(task)
-	if len(billableChains) == 1 {
-		feeChainID = billableChains[0]
-	}
-	if x.engine != nil && x.engine.config != nil && x.engine.config.FeeRates != nil {
-		for _, id := range billableChains {
-			if nativeUsdPriceIsGuaranteedMissing(x.priceService, id) {
-				unbilledNativeErr = fmt.Errorf("no live native USD price for chain %d", id)
-				feeChainID = id
-				break
-			}
-		}
-		if unbilledNativeErr == nil && x.priceService != nil {
-			if feeWei, convErr := ConvertUSDToWei(x.engine.config.FeeRates.ExecutionFeeUSD, x.priceService, feeChainID); convErr == nil {
-				vm.executionFeeWei = feeWei
-				if x.logger != nil {
-					x.logger.Debug("Execution fee set on VM", "fee_wei", feeWei.String(), "fee_usd", x.engine.config.FeeRates.ExecutionFeeUSD)
-				}
-			} else if x.logger != nil {
-				x.logger.Warn("Failed to convert execution fee to Wei, proceeding without fee", "error", convErr, "chain_id", feeChainID)
-			}
-		}
-	}
-
 	// Initialize timing and execution record BEFORE validation to ensure we always have a record
 	t0 := time.Now()
 	task.ExecutionCount += 1
@@ -475,14 +441,6 @@ func (x *WorkflowExecutor) runTaskWithBudgetLease(ctx context.Context, task *mod
 		Error:   "",                                                // Will be populated if there are errors
 		Steps:   []*avsproto.Execution_Step{},                      // Will be populated during execution
 		Index:   executionIndex,                                    // Atomic execution index assignment
-	}
-
-	if unbilledNativeErr != nil {
-		execution.EndAt = time.Now().UnixMilli()
-		execution.Error = fmt.Sprintf("cannot price native token on chain %d: %v", feeChainID, unbilledNativeErr)
-		execution.Status = avsproto.ExecutionStatus_EXECUTION_STATUS_FAILED
-		x.persistFailedExecution(task, execution, initialTaskStatus)
-		return execution, nil
 	}
 
 	// Wallet validation - if this fails, we'll record the failure and return the execution record
