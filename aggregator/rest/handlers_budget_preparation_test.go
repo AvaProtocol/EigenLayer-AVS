@@ -233,6 +233,7 @@ func TestBudgetPreparationHTTPStorageAndSignedLifecycle(t *testing.T) {
 			id := out["preparationId"].(string)
 			signing := out["signing"].(map[string]interface{})
 			require.Equal(t, "owner_operation", signing["kind"])
+			require.Equal(t, "source", signing["gasFunding"])
 			require.Equal(t, "personal_sign", signing["signingMethod"])
 			require.NotEmpty(t, signing["maxFeeWei"])
 			require.Equal(t, []interface{}{map[string]interface{}{"token": token.Hex(), "spender": spender.Hex(), "amount": "123"}}, out["approvalResets"])
@@ -270,6 +271,10 @@ func TestBudgetPreparationHTTPStorageAndSignedLifecycle(t *testing.T) {
 			require.Zero(t, sends.Load())
 			zeroBalance.Store(false)
 			cfg.WalletBudgetSigningEnabled = true
+			body["gasFunding"] = "sponsored"
+			sponsorRefusal := call(http.MethodPost, path+":prepare", body, 409)
+			require.Equal(t, taskengine.BudgetSponsorshipUnavailableCode, sponsorRefusal["code"])
+			require.Zero(t, sends.Load())
 			sendEnabled.Store(true)
 			userHash := common.HexToHash(signing["userOpHash"].(string))
 			submittedHash.Store(userHash)

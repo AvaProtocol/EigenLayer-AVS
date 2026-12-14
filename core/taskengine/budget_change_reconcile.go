@@ -404,7 +404,7 @@ func (n *Engine) PrepareBudgetCancel(ctx context.Context, user *model.User, wall
 		}
 		return nil, e
 	}
-	op, hash, e := validateBudgetOwnerOperation(priced, wallet, chain, budgetCancelCalls(wallet))
+	op, hash, e := validateBudgetOwnerOperation(priced, wallet, chain, budgetCancelCalls(wallet), false)
 	if e != nil {
 		return nil, e
 	}
@@ -421,6 +421,7 @@ func (n *Engine) PrepareBudgetCancel(ctx context.Context, user *model.User, wall
 	}
 	p.ID = stringsLowerULID()
 	p.IsCancel = true
+	p.Sponsored = false
 	p.ApprovalResets = []BudgetApprovalReset{}
 	p.ApprovalReads = nil
 	p.Retirements = nil

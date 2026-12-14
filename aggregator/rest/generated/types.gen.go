@@ -68,6 +68,12 @@ const (
 	BudgetChangeStateUnsent     BudgetChangeState = "unsent"
 )
 
+// Defines values for BudgetGasFunding.
+const (
+	BudgetGasFundingSource    BudgetGasFunding = "source"
+	BudgetGasFundingSponsored BudgetGasFunding = "sponsored"
+)
+
 // Defines values for BudgetRetirementState.
 const (
 	Registered BudgetRetirementState = "registered"
@@ -236,8 +242,8 @@ const (
 
 // Defines values for PrepareWorkflowResponseGasFunding.
 const (
-	Source    PrepareWorkflowResponseGasFunding = "source"
-	Sponsored PrepareWorkflowResponseGasFunding = "sponsored"
+	PrepareWorkflowResponseGasFundingSource    PrepareWorkflowResponseGasFunding = "source"
+	PrepareWorkflowResponseGasFundingSponsored PrepareWorkflowResponseGasFunding = "sponsored"
 )
 
 // Defines values for PrepareWorkflowResponseSigningMethod.
@@ -628,6 +634,9 @@ type BudgetApprovalReset struct {
 // before a submitting marker. Successful inclusion stays submitted until
 // reset verification passes; activation and hold release are atomic.
 type BudgetChangeState string
+
+// BudgetGasFunding Who pays gas for the reviewed smart-wallet spending permission.
+type BudgetGasFunding string
 
 // BudgetNativeRow defines model for BudgetNativeRow.
 type BudgetNativeRow struct {
@@ -1597,15 +1606,20 @@ type PageInfo struct {
 // PolicySigning Budget preparations use owner_operation and omit legacy digest and
 // typedData. Preparation and first submission have separate feature flags,
 // off by default. With signing enabled, signature-only first submission
-// relays the exact stored owner operation on Sepolia. The owner
-// personal_signs the 32 raw bytes of userOpHash. Submission is self-funded
-// and fee capped; repeat submissions reconcile without rebroadcasting.
+// relays the exact stored owner operation. The owner personal_signs the
+// 32 raw bytes of userOpHash, including the quoted paymaster when sponsored.
+// Both funding modes are fee capped; repeat submissions reconcile without rebroadcasting.
 type PolicySigning struct {
 	// EntryPoint Lowercase or checksummed hex EOA / contract address.
-	EntryPoint *EthereumAddress  `json:"entryPoint,omitempty"`
-	ExpiresAt  *int64            `json:"expiresAt,omitempty"`
+	EntryPoint *EthereumAddress `json:"entryPoint,omitempty"`
+	ExpiresAt  *int64           `json:"expiresAt,omitempty"`
+
+	// GasFunding Who pays gas for the reviewed smart-wallet spending permission.
+	GasFunding *BudgetGasFunding `json:"gasFunding,omitempty"`
 	Kind       PolicySigningKind `json:"kind"`
-	MaxFeeWei  *string           `json:"maxFeeWei,omitempty"`
+
+	// MaxFeeWei Maximum operation fee including gas covered by a sponsor.
+	MaxFeeWei *string `json:"maxFeeWei,omitempty"`
 
 	// PreparationId ULID identifier (26-char Crockford base32).
 	PreparationId *Ulid                       `json:"preparationId,omitempty"`
@@ -1713,8 +1727,11 @@ type PreparePolicyRequest struct {
 	// later, because the wallet keeps one expiry and it must cover
 	// every enabled automation. Values above 9223372036 overflow the
 	// duration conversion and are rejected.
-	ExpiresInSeconds int64   `json:"expiresInSeconds,omitempty"`
-	Justification    *string `json:"justification,omitempty"`
+	ExpiresInSeconds int64 `json:"expiresInSeconds,omitempty"`
+
+	// GasFunding Who pays gas for the reviewed smart-wallet spending permission.
+	GasFunding    *BudgetGasFunding `json:"gasFunding,omitempty"`
+	Justification *string           `json:"justification,omitempty"`
 
 	// NativeRecipients EOAs this grant may send native ETH to (empty-calldata execute).
 	// Omit for Uniswap/ERC-20-only and for payable-write-only
@@ -1886,9 +1903,9 @@ type PreparedPolicy struct {
 	// Signing Budget preparations use owner_operation and omit legacy digest and
 	// typedData. Preparation and first submission have separate feature flags,
 	// off by default. With signing enabled, signature-only first submission
-	// relays the exact stored owner operation on Sepolia. The owner
-	// personal_signs the 32 raw bytes of userOpHash. Submission is self-funded
-	// and fee capped; repeat submissions reconcile without rebroadcasting.
+	// relays the exact stored owner operation. The owner personal_signs the
+	// 32 raw bytes of userOpHash, including the quoted paymaster when sponsored.
+	// Both funding modes are fee capped; repeat submissions reconcile without rebroadcasting.
 	Signing *PolicySigning `json:"signing,omitempty"`
 
 	// State prepared expires after ten minutes; that window limits only the first

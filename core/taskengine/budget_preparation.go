@@ -22,9 +22,19 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/logger"
 )
 
-const BudgetFeeInsufficientCode = "BUDGET_FEE_INSUFFICIENT_ETH"
-const BudgetLegacyGrantPendingCode = "BUDGET_LEGACY_GRANT_PENDING"
-const BudgetPreparationLimitCode = "BUDGET_PREPARATION_LIMIT"
+const (
+	BudgetFeeInsufficientCode        = "BUDGET_FEE_INSUFFICIENT_ETH"
+	BudgetSponsorshipUnavailableCode = "BUDGET_SPONSORSHIP_UNAVAILABLE"
+	BudgetLegacyGrantPendingCode     = "BUDGET_LEGACY_GRANT_PENDING"
+	BudgetPreparationLimitCode       = "BUDGET_PREPARATION_LIMIT"
+
+	budgetGasSource    = "source"
+	budgetGasSponsored = "sponsored"
+)
+
+func budgetSponsorshipUnavailable() error {
+	return &BudgetPolicyError{Code: BudgetSponsorshipUnavailableCode, Detail: "Ava could not sponsor this permission. Request a fresh quote or review a wallet-funded install."}
+}
 
 type ownerBudgetPrepareFunc func(context.Context, *config.SmartWalletConfig, common.Address, common.Address, *big.Int, preset.OwnerBatch, logger.Logger) (*preset.PreparedOwnerUserOp, error)
 
@@ -32,6 +42,7 @@ type ownerBudgetPrepareFunc func(context.Context, *config.SmartWalletConfig, com
 // Its operation stays priced and unsigned in storage, including after relay.
 type BudgetPolicyPreparation struct {
 	Reason              string                      `json:"reason,omitempty"`
+	Sponsored           bool                        `json:"sponsored,omitempty"`
 	IsCancel            bool                        `json:"isCancel,omitempty"`
 	SubmittedAt         int64                       `json:"submittedAt,omitempty"`
 	FinalBlock          BudgetBlock                 `json:"finalBlock,omitempty"`
@@ -100,6 +111,18 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 	}
 	if err := n.requireMAv2SessionWallet(user, in.ChainID, in.Wallet); err != nil {
 		return nil, err
+	}
+	sponsored := in.GasFunding == budgetGasSponsored
+	if !sponsored && in.GasFunding != "" && in.GasFunding != budgetGasSource {
+		return nil, budgetInputError("unknown budget gas funding")
+	}
+	if sponsored {
+		if err := n.requireBudgetSigning(in.ChainID); err != nil {
+			return nil, err
+		}
+		if in.Wallet == user.Address {
+			return nil, budgetInputError("sponsored budget installs require an Ava smart wallet")
+		}
 	}
 	if in.Budget != nil {
 		if err := in.Budget.validate(time.Now()); err != nil {
@@ -237,15 +260,25 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 	if sw == nil || wallet == nil {
 		return nil, budgetInputError("wallet chain configuration is unavailable")
 	}
-	selfFunded := *sw
-	selfFunded.DisableGasSponsorship = true
-	selfFunded.AlchemyPaymasterPolicyID = ""
-	prepare := n.budgetOwnerPrepareOverride
-	if prepare == nil {
-		prepare = preset.PrepareSelfFundedOwnerBatch
+	pricingConfig := *sw
+	prepare := preset.PrepareSelfFundedOwnerBatch
+	if sponsored {
+		if sw.SponsorshipPolicyID() == "" {
+			return nil, budgetSponsorshipUnavailable()
+		}
+		prepare = preset.PrepareOwnerBatch
+	} else {
+		pricingConfig.DisableGasSponsorship = true
+		pricingConfig.AlchemyPaymasterPolicyID = ""
 	}
-	priced, err := prepare(ctx, &selfFunded, user.Address, in.Wallet, wallet.Salt, preset.OwnerBatch{Calls: calls}, n.logger)
+	if n.budgetOwnerPrepareOverride != nil {
+		prepare = n.budgetOwnerPrepareOverride
+	}
+	priced, err := prepare(ctx, &pricingConfig, user.Address, in.Wallet, wallet.Salt, preset.OwnerBatch{Calls: calls}, n.logger)
 	if err != nil {
+		if sponsored && errors.Is(err, preset.ErrSponsorshipUnavailable) {
+			return nil, fmt.Errorf("%w: %w", budgetSponsorshipUnavailable(), err)
+		}
 		var fee *preset.OwnerFundingError
 		if errors.As(err, &fee) {
 			return nil, budgetFundingRefusal(fee)
@@ -259,7 +292,7 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 		// an authored 503; no blanket retry instruction or raw 400 detail.
 		return nil, fmt.Errorf("%w: budget owner operation could not be prepared: %w", ErrBudgetReadUnavailable, err)
 	}
-	op, hash, err := validateBudgetOwnerOperation(priced, in.Wallet, in.ChainID, calls)
+	op, hash, err := validateBudgetOwnerOperation(priced, in.Wallet, in.ChainID, calls, sponsored)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +312,7 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 	if err != nil {
 		return nil, err
 	}
-	record := &BudgetPolicyPreparation{ID: strings.ToLower(ulid.Make().String()), Owner: user.Address, Wallet: in.Wallet, ChainID: in.ChainID, CreatedAt: now.UnixMilli(), ExpiresAt: expires, State: ownerSubmissionPrepared,
+	record := &BudgetPolicyPreparation{Sponsored: sponsored, ID: strings.ToLower(ulid.Make().String()), Owner: user.Address, Wallet: in.Wallet, ChainID: in.ChainID, CreatedAt: now.UnixMilli(), ExpiresAt: expires, State: ownerSubmissionPrepared,
 		Operation: (*storedOwnerOperation)(op), UserOpHash: hash, MaxFeeWei: preset.MaxOwnerGasCost(op).String(), Identity: priced.Identity, Salt: wallet.Salt,
 		Intent: budgetPreparationIntent{Budget: in.Budget, Add: in.Addition, BasePolicyID: in.BasePolicyID, DropTaskIDs: dropped, AgentLabel: in.AgentLabel, Justification: in.Justification, Discovery: in.ApprovalDiscovery},
 		Base:   current, Remainder: rem, Draft: draft, Policy: policy, ApprovalReads: reads, ApprovalResets: resets, Retirements: retirements, Budget: view}
@@ -389,7 +422,7 @@ func completeBudgetPairs(pairs []BudgetApprovalPair, current *model.SessionPolic
 }
 
 //nolint:gocyclo // Validate every owner-operation field before storing a signable review.
-func validateBudgetOwnerOperation(priced *preset.PreparedOwnerUserOp, wallet common.Address, chainID int64, calls []aa.Call) (*userop.UserOperationV07, common.Hash, error) {
+func validateBudgetOwnerOperation(priced *preset.PreparedOwnerUserOp, wallet common.Address, chainID int64, calls []aa.Call, sponsored bool) (*userop.UserOperationV07, common.Hash, error) {
 	if priced == nil || priced.Operation == nil {
 		return nil, common.Hash{}, fmt.Errorf("budget pricing returned no operation")
 	}
@@ -398,8 +431,15 @@ func validateBudgetOwnerOperation(priced *preset.PreparedOwnerUserOp, wallet com
 	if err != nil {
 		return nil, common.Hash{}, err
 	}
-	if op.Sender != wallet || len(op.Signature) > 0 || !bytes.Equal(op.CallData, packed) || op.Paymaster != nil || len(op.PaymasterData) > 0 {
+	if op.Sender != wallet || len(op.Signature) > 0 || !bytes.Equal(op.CallData, packed) {
 		return nil, common.Hash{}, fmt.Errorf("budget pricing changed the account, batch, signature or funding policy")
+	}
+	if sponsored {
+		if op.Paymaster == nil || *op.Paymaster == (common.Address{}) || len(op.PaymasterData) == 0 {
+			return nil, common.Hash{}, fmt.Errorf("invalid budget paymaster quote")
+		}
+	} else if op.Paymaster != nil || len(op.PaymasterData) > 0 || op.PaymasterVerificationGasLimit != nil || op.PaymasterPostOpGasLimit != nil {
+		return nil, common.Hash{}, fmt.Errorf("unexpected budget paymaster data")
 	}
 	if op.Nonce == nil {
 		return nil, common.Hash{}, fmt.Errorf("missing owner nonce")
@@ -413,11 +453,19 @@ func validateBudgetOwnerOperation(priced *preset.PreparedOwnerUserOp, wallet com
 			return nil, common.Hash{}, fmt.Errorf("invalid owner gas quote")
 		}
 	}
+	// Hashing also checks both paymaster gas limits fit uint128 before they
+	// are included in the maximum fee.
+	hash, err := op.GetUserOpHash(preset.EntryPointV07(), big.NewInt(chainID))
+	if err != nil {
+		return nil, common.Hash{}, err
+	}
+	if sponsored && op.PaymasterVerificationGasLimit.Sign() == 0 {
+		return nil, common.Hash{}, fmt.Errorf("missing paymaster verification gas")
+	}
 	if preset.MaxOwnerGasCost(op).Sign() == 0 || op.MaxPriorityFeePerGas.Cmp(op.MaxFeePerGas) > 0 {
 		return nil, common.Hash{}, fmt.Errorf("invalid owner fee quote")
 	}
-	hash, err := op.GetUserOpHash(preset.EntryPointV07(), big.NewInt(chainID))
-	return op, hash, err
+	return op, hash, nil
 }
 
 func preparedBudgetView(policy, current *model.SessionPolicy, draft BudgetPolicyDraft, now time.Time) (*WalletBudget, error) {

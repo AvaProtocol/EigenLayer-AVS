@@ -133,6 +133,10 @@ func budgetPreparationToAPI(p *taskengine.BudgetPolicyPreparation) (generated.Pr
 	hash := p.UserOpHash.Hex()
 	entry := preset.EntryPointV07().Hex()
 	method := generated.PolicySigningSigningMethod("personal_sign")
+	funding := generated.BudgetGasFundingSource
+	if p.Sponsored {
+		funding = generated.BudgetGasFundingSponsored
+	}
 	policy := p.Policy
 	budget := walletBudgetToAPI(p.Budget)
 	resets := make([]generated.BudgetApprovalReset, 0, len(p.ApprovalResets))
@@ -141,7 +145,7 @@ func budgetPreparationToAPI(p *taskengine.BudgetPolicyPreparation) (generated.Pr
 	}
 	out := generated.PreparedPolicy{PolicyId: policy.ID, ChainId: policy.ChainID, EntityId: int64(policy.EntityID), SessionSigner: policy.SessionSigner.Hex(), Deadline: int64(policy.Grant.Deadline), ValidUntil: policy.ValidUntil,
 		PreparationId: &id, Budget: &budget, ApprovalResets: &resets, UnmeteredPermissions: &budget.UnmeteredPermissions,
-		Signing: &generated.PolicySigning{Kind: generated.PolicySigningKind("owner_operation"), PreparationId: &id, UserOp: &operation, UserOpHash: &hash, MaxFeeWei: &p.MaxFeeWei, ExpiresAt: &p.ExpiresAt, SigningMethod: &method, EntryPoint: &entry}}
+		Signing: &generated.PolicySigning{Kind: generated.PolicySigningKind("owner_operation"), PreparationId: &id, UserOp: &operation, UserOpHash: &hash, GasFunding: &funding, MaxFeeWei: &p.MaxFeeWei, ExpiresAt: &p.ExpiresAt, SigningMethod: &method, EntryPoint: &entry}}
 	state := generated.BudgetChangeState(p.State)
 	out.State = &state
 	if p.Reason != "" {
