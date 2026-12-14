@@ -8,7 +8,7 @@ import (
 
 func budgetSigningChainQualified(chain int64) bool {
 	switch chain {
-	case 1, 8453, 11155111: // Ethereum, Base, Sepolia; qualified protocol deployments
+	case 1, 130, 4663, 8453, 11155111: // Ethereum, Unichain, Robinhood Chain, Base, Sepolia
 		return true
 	default:
 		return false

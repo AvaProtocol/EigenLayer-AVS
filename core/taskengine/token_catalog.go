@@ -51,6 +51,8 @@ var catalogFileNameToChainID = map[string]uint64{
 	"base.json":         ChainIDBase,
 	"base-sepolia.json": ChainIDBaseSepolia,
 	"bnb-mainnet.json":  ChainIDBNBMainnet,
+	"unichain.json":     ChainIDUnichainMainnet,
+	"robinhood.json":    ChainIDRobinhoodMainnet,
 }
 
 // loadTokenCatalog walks the embedded whitelist FS and populates the

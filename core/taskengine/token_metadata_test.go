@@ -90,13 +90,11 @@ func TestWhitelistFileForChain(t *testing.T) {
 	if !skip || filename != "" {
 		t.Errorf("Optimism whitelist = (%q, skip=%v), want skip", filename, skip)
 	}
-	filename, skip = whitelistFileForChain(ChainIDUnichainMainnet)
-	if !skip || filename != "" {
-		t.Errorf("unmapped chain must skip, not inherit ethereum.json; got file=%q skip=%v", filename, skip)
-	}
-	filename, skip = whitelistFileForChain(ChainIDRobinhoodMainnet)
-	if !skip || filename != "" {
-		t.Errorf("Robinhood whitelist = (%q, skip=%v), want skip", filename, skip)
+	for chain, name := range map[uint64]string{ChainIDUnichainMainnet: "unichain.json", ChainIDRobinhoodMainnet: "robinhood.json"} {
+		filename, skip = whitelistFileForChain(chain)
+		if skip || filename != name || catalogFileNameToChainID[filename] != chain {
+			t.Errorf("chain %d whitelist = (%q, skip=%v), want %q", chain, filename, skip, name)
+		}
 	}
 	filename, skip = whitelistFileForChain(ChainIDPolygonMainnet)
 	if !skip || filename != "" {

@@ -36,7 +36,7 @@ const budgetForkCasesMaxBytes = 120 << 10
 // This is contract proof, not proof of live bundler acceptance or sponsorship.
 func TestBudgetAtomicResetAndInstall_MainnetForks(t *testing.T) {
 	if testing.Short() || os.Getenv("WALLET_BUDGET_MAINNET_FORK") != "1" {
-		t.Skip("set WALLET_BUDGET_MAINNET_FORK=1 for read-only Ethereum/Base fork proofs")
+		t.Skip("set WALLET_BUDGET_MAINNET_FORK=1 for read-only mainnet fork proofs")
 	}
 	require.NoError(t, testutil.LoadDotEnv())
 	forge, err := exec.LookPath("forge")
@@ -47,17 +47,19 @@ func TestBudgetAtomicResetAndInstall_MainnetForks(t *testing.T) {
 	sessionKey, err := crypto.HexToECDSA(strings.Repeat("0", 61) + "b0b") // public fork-only key
 	require.NoError(t, err)
 	for _, network := range []struct {
-		chain  int64
-		rpcEnv string
+		chain          int64
+		rpcEnv         string
+		alchemyNetwork string
 	}{
-		{1, "ETHEREUM_RPC_URL"},
-		{8453, "BASE_RPC_URL"},
+		{1, "ETHEREUM_RPC_URL", "eth-mainnet"},
+		{8453, "BASE_RPC_URL", "base-mainnet"},
+		{130, "UNICHAIN_RPC_URL", "unichain-mainnet"},
+		{4663, "ROBINHOOD_RPC_URL", "robinhood-mainnet"},
 	} {
 		t.Run(fmt.Sprint(network.chain), func(t *testing.T) {
 			url := os.Getenv(network.rpcEnv)
 			if url == "" && os.Getenv("ALCHEMY_API_KEY") != "" {
-				host := map[int64]string{1: "eth-mainnet", 8453: "base-mainnet"}[network.chain]
-				url = "https://" + host + ".g.alchemy.com/v2/" + os.Getenv("ALCHEMY_API_KEY")
+				url = "https://" + network.alchemyNetwork + ".g.alchemy.com/v2/" + os.Getenv("ALCHEMY_API_KEY")
 			}
 			require.NotEmpty(t, url, network.rpcEnv+" is required")
 			checkRPC := func(err error) {
@@ -84,6 +86,7 @@ func TestBudgetAtomicResetAndInstall_MainnetForks(t *testing.T) {
 			// variable, and the full catalog would exceed the OS argument limit.
 			// Each batch forks the same pinned block.
 			all := budgetAutomaticResetTokens[network.chain]
+			require.NotEmpty(t, all, "each chain must run an owner install and metered session spend")
 			for first := 0; first < len(all); first += budgetForkBatchSize {
 				batch := all[first:min(first+budgetForkBatchSize, len(all))]
 				var tokens []common.Address

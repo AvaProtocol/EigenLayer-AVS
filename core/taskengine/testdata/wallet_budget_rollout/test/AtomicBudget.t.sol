@@ -88,7 +88,7 @@ contract AtomicBudgetTest {
     function testAtomicBudgetMainnet() external {
         vm.createSelectFork(vm.envString("BUDGET_FORK_RPC"), vm.envUint("BUDGET_FORK_BLOCK"));
         uint256 chain = vm.envUint("BUDGET_FORK_CHAIN");
-        require((chain == 1 || chain == 8453) && block.chainid == chain, "wrong network");
+        require((chain == 1 || chain == 8453 || chain == 130 || chain == 4663) && block.chainid == chain, "wrong network");
         require(Factory(FACTORY).SEMI_MODULAR_ACCOUNT_IMPL() == IMPL, "implementation changed");
         address owner = vm.addr(OWNER_KEY);
         address wallet = Factory(FACTORY).createSemiModularAccount(owner, vm.envUint("BUDGET_FORK_SALT"));
