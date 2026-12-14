@@ -284,7 +284,7 @@ func (ms *MoralisService) GetNativeTokenSymbol(chainID int64) string {
 // NativeUsdPriceIsLive reports whether GetNativeTokenPriceUSD can obtain a
 // native USD price for chainID. Unmapped IDs and ETH-natives inherit the ETH
 // fallback. Non-ETH natives without a Moralis Data API source (Hyperliquid
-// HYPE today) return false — fee/credit callers must fail closed.
+// HYPE today) return false, so the gateway can flag unpriceable outstanding balances.
 //
 // Instance-free so taskengine can still fail closed when priceService is nil
 // (no Moralis API key). MoralisService.HasLiveNativeUsdPrice uses the same

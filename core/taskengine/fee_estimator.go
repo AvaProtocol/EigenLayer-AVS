@@ -50,8 +50,8 @@ type PriceService interface {
 	// fabricate a number.
 	GetERC20PriceUSD(chainID int64, contractAddress string) (*big.Float, error)
 	// HasLiveNativeUsdPrice reports whether GetNativeTokenPriceUSD can obtain
-	// a native USD price for chainID. False means callers must fail closed
-	// rather than proceed unbilled (Hyperliquid HYPE today).
+	// a native USD price for chainID. The credit check uses this to handle
+	// outstanding balances on chains without a price source.
 	HasLiveNativeUsdPrice(chainID int64) bool
 }
 
@@ -564,7 +564,7 @@ func (fe *FeeEstimator) generateWarnings(cogs []*avsproto.NodeCOGS) []string {
 
 // liveNativeUsdPrice reports whether chainID has a native USD price source.
 // When priceService is nil (no Moralis key), the decision still comes from
-// the Moralis chain-token map so Hyperliquid cannot bypass fail-closed.
+// the Moralis chain-token map for credit-limit checks.
 func liveNativeUsdPrice(priceService PriceService, chainID int64) bool {
 	if priceService != nil {
 		return priceService.HasLiveNativeUsdPrice(chainID)
@@ -574,14 +574,14 @@ func liveNativeUsdPrice(priceService PriceService, chainID int64) bool {
 
 // nativeUsdPriceIsGuaranteedMissing is true when GetNativeTokenPriceUSD cannot
 // succeed for this chain: non-ETH native with no Moralis Data API source.
-// Callers must fail closed rather than proceed unbilled or skip credit checks.
+// Outstanding balances on such chains cannot be evaluated against a USD credit limit.
 // BNB/POL have live Moralis pricing and stay fail-open on an outage.
 func nativeUsdPriceIsGuaranteedMissing(priceService PriceService, chainID int64) bool {
 	return !liveNativeUsdPrice(priceService, chainID)
 }
 
 // ConvertUSDToWei converts a USD amount to Wei using the price service.
-// Used by the billing system to convert execution_fee (USD) to native token at execution time.
+// Used to compare a USD credit limit with outstanding fees in native units.
 func ConvertUSDToWei(usdAmount float64, priceService PriceService, chainID int64) (*big.Int, error) {
 	ethPrice, err := priceService.GetNativeTokenPriceUSD(chainID)
 	if err != nil {
