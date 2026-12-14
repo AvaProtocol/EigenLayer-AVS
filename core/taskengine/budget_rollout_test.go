@@ -14,11 +14,11 @@ import (
 
 func TestBudgetSigningRequiresExplicitMainnetRollout(t *testing.T) {
 	n := &Engine{config: &config.Config{WalletBudgetPreparationEnabled: true, WalletBudgetSigningEnabled: true}}
-	for _, chain := range []int64{1, 8453} {
+	for _, chain := range []int64{1, 130, 4663, 8453} {
 		require.ErrorContains(t, n.requireBudgetSigning(chain), "not enabled on this network")
 	}
-	n.config.WalletBudgetSigningChains = []int64{11155111, 1, 8453, 56}
-	for _, chain := range []int64{11155111, 1, 8453} {
+	n.config.WalletBudgetSigningChains = []int64{11155111, 1, 130, 4663, 8453, 56}
+	for _, chain := range []int64{11155111, 1, 130, 4663, 8453} {
 		require.NoError(t, n.requireBudgetSigning(chain))
 	}
 	require.Error(t, n.requireBudgetSigning(56), "configuration cannot qualify an unsupported deployment")
@@ -57,5 +57,21 @@ func TestBudgetResetQualifiedDeploymentsRemainAuthoritative(t *testing.T) {
 		_, _, err := readBudgetApprovals(context.Background(), caller, wallet, tc.chain,
 			[]BudgetApprovalPair{{Token: common.HexToAddress(tc.token), Spender: spender}}, map[common.Address]bool{spender: true})
 		require.ErrorContains(t, err, "approval scan")
+	}
+}
+
+// On these two networks every catalog token has passed the fork proof.
+// Require an explicit qualification decision when either catalog changes.
+func TestBudgetResetTokensMatchExpansionChainCatalogs(t *testing.T) {
+	loadTokenCatalog(nil)
+	tokenCatalogMutex.RLock()
+	defer tokenCatalogMutex.RUnlock()
+	for _, chain := range []uint64{ChainIDUnichainMainnet, ChainIDRobinhoodMainnet} {
+		var catalog []common.Address
+		for addr := range tokenCatalog[chain] {
+			catalog = append(catalog, common.HexToAddress(addr))
+		}
+		require.NotEmpty(t, catalog, "missing catalog for chain %d", chain)
+		require.ElementsMatch(t, catalog, budgetAutomaticResetTokens[int64(chain)], "qualified reset tokens for chain %d", chain)
 	}
 }

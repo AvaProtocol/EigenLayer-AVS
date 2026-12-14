@@ -2875,7 +2875,10 @@ components:
           maxItems: 10000
           description: Complete resulting callable target set; its sorted unique address words are hashed as allowedContractsHash.
           items: { $ref: '#/components/schemas/EthereumAddress' }
-        source: { type: string, enum: [moralis] }
+        source:
+          type: string
+          description: Signed inventory source. Unichain and Robinhood Chain use ERC-20 Approval event history.
+          enum: [moralis, erc20_approval_logs]
         fetchedAt: { type: integer, format: int64 }
         complete: { type: boolean }
         signature: { $ref: '#/components/schemas/Hex' }

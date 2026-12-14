@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/AvaProtocol/EigenLayer-AVS/core/chainio/aa"
+	"github.com/AvaProtocol/EigenLayer-AVS/core/config"
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 )
 
@@ -172,8 +173,11 @@ func verifyBudgetDiscovery(d *BudgetApprovalDiscovery, owner, wallet, signer com
 	if d == nil || signer == (common.Address{}) {
 		return refused("Fresh approval discovery from the trusted backend is required.")
 	}
-	if d.Owner != owner || d.Wallet != wallet || d.ChainID != chainID || d.Source != "moralis" || d.FetchedAt <= 0 || d.FetchedAt > now.UnixMilli() || now.UnixMilli()-d.FetchedAt > budgetDiscoveryMaxAge.Milliseconds() {
+	if d.Owner != owner || d.Wallet != wallet || d.ChainID != chainID || d.FetchedAt <= 0 || d.FetchedAt > now.UnixMilli() || now.UnixMilli()-d.FetchedAt > budgetDiscoveryMaxAge.Milliseconds() {
 		return refused("Approval discovery does not match this owner, wallet and chain, or is stale.")
+	}
+	if source, _ := config.BudgetDiscoverySource(chainID); d.Source != source {
+		return refused(fmt.Sprintf("Approval discovery source mismatch for chain %d: expected %s.", chainID, source))
 	}
 	pairs, err := canonicalBudgetPairs(d.Candidates)
 	if err != nil {

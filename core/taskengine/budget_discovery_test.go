@@ -177,3 +177,24 @@ func TestBudgetApprovalReadsSkipTargetsThatNeedNoReset(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pairs)
 }
+
+func TestBudgetDiscoverySourceByNetwork(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	signer := crypto.PubkeyToAddress(key.PublicKey)
+	now := time.Now()
+	// BNB Chain can prepare with Moralis even though it is unqualified for signing.
+	for _, chain := range []int64{1, 56, 130, 4663, 8453, 11155111} {
+		for _, source := range []string{"moralis", "erc20_approval_logs", "unknown"} {
+			d := BudgetApprovalDiscovery{Owner: common.HexToAddress("0x12"), Wallet: common.HexToAddress("0x34"), ChainID: chain, Source: source, FetchedAt: now.UnixMilli(), Complete: true}
+			signBudgetDiscovery(t, key, &d)
+			_, err := verifyBudgetDiscovery(&d, d.Owner, d.Wallet, signer, chain, now)
+			logChain := chain == 130 || chain == 4663
+			if (logChain && source == "erc20_approval_logs") || (!logChain && source == "moralis") {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "source mismatch")
+			}
+		}
+	}
+}

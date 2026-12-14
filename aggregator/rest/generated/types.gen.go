@@ -52,7 +52,8 @@ const (
 
 // Defines values for BudgetApprovalDiscoverySource.
 const (
-	Moralis BudgetApprovalDiscoverySource = "moralis"
+	Erc20ApprovalLogs BudgetApprovalDiscoverySource = "erc20_approval_logs"
+	Moralis           BudgetApprovalDiscoverySource = "moralis"
 )
 
 // Defines values for BudgetChangeState.
@@ -588,14 +589,16 @@ type BudgetApprovalDiscovery struct {
 	Owner EthereumAddress `json:"owner"`
 
 	// Signature Arbitrary-length hex-encoded byte string.
-	Signature Hex                           `json:"signature"`
-	Source    BudgetApprovalDiscoverySource `json:"source"`
+	Signature Hex `json:"signature"`
+
+	// Source Signed inventory source. Unichain and Robinhood Chain use ERC-20 Approval event history.
+	Source BudgetApprovalDiscoverySource `json:"source"`
 
 	// Wallet Lowercase or checksummed hex EOA / contract address.
 	Wallet EthereumAddress `json:"wallet"`
 }
 
-// BudgetApprovalDiscoverySource defines model for BudgetApprovalDiscovery.Source.
+// BudgetApprovalDiscoverySource Signed inventory source. Unichain and Robinhood Chain use ERC-20 Approval event history.
 type BudgetApprovalDiscoverySource string
 
 // BudgetApprovalPair defines model for BudgetApprovalPair.

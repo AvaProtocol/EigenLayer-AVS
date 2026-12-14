@@ -2,6 +2,8 @@ package taskengine
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // Catalog data is now baked into the binary via the //go:embed in
@@ -51,6 +53,14 @@ func TestLookupTokenInCatalog_BNBMainnet(t *testing.T) {
 	if got.Decimals != 18 {
 		t.Errorf("expected decimals 18 for Binance-Peg USDC, got %d", got.Decimals)
 	}
+}
+
+func TestLookupTokenInCatalog_UnichainTetherSymbol(t *testing.T) {
+	const token = "0x9151434b16b9763660705744891fa906f660ecc5"
+	got := LookupTokenInCatalog(ChainIDUnichainMainnet, token, nil)
+	require.NotNil(t, got)
+	require.Equal(t, "USD₮0", got.Symbol)
+	require.Equal(t, uint32(6), got.Decimals)
 }
 
 func TestLookupTokenInCatalog_ChainSpecificMatchPreferred(t *testing.T) {

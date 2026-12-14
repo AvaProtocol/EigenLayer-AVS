@@ -18,6 +18,21 @@ import "github.com/ethereum/go-ethereum/common"
 // every entry a catalog token; a new catalog token is added here only with the
 // fork proof passing for it.
 var budgetAutomaticResetTokens = map[int64][]common.Address{
+	130: {
+		common.HexToAddress("0x8d58c0c60b8d6b88fa98b291a646db34d0f98258"), // RLUSD
+		common.HexToAddress("0x8f187aa05619a017077f5308904739877ce9ea21"), // UNI
+		common.HexToAddress("0x9151434b16b9763660705744891fa906f660ecc5"), // USD₮0
+		common.HexToAddress("0x078d782b760474a361dda0af3839290b0ef57ad6"), // USDC
+		common.HexToAddress("0x7e10036acc4b56d4dfca3b77810356ce52313f9c"), // USDS
+		common.HexToAddress("0x7dcc39b4d1c53cb31e1abc0e358b43987fef80f7"), // weETH
+		common.HexToAddress("0x4200000000000000000000000000000000000006"), // WETH
+		common.HexToAddress("0xc02fe7317d4eb8753a02c35fe019786854a92001"), // wstETH
+	},
+	4663: {
+		common.HexToAddress("0xf177d86a28b520e3e396e4f3b96cd8e72d7dabd8"), // UNI
+		common.HexToAddress("0x5fc5360d0400a0fd4f2af552add042d716f1d168"), // USDG
+		common.HexToAddress("0x0bd7d308f8e1639fab988df18a8011f41eacad73"), // WETH
+	},
 	11155111: {common.HexToAddress("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238")}, // USDC
 	1: {
 		common.HexToAddress("0x111111111117dC0aa78b770fA6A738034120C302"), // 1INCH

@@ -6,13 +6,27 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/logger"
 )
 
-func budgetSigningChainQualified(chain int64) bool {
-	switch chain {
-	case 1, 8453, 11155111: // Ethereum, Base, Sepolia; qualified protocol deployments
-		return true
-	default:
-		return false
+const (
+	moralisDiscoverySource      = "moralis"
+	approvalLogsDiscoverySource = "erc20_approval_logs"
+)
+
+// Each qualified signing network must specify the source Studio attests to.
+var budgetSigningSources = map[int64]string{
+	1:        moralisDiscoverySource,      // Ethereum
+	130:      approvalLogsDiscoverySource, // Unichain
+	4663:     approvalLogsDiscoverySource, // Robinhood Chain
+	8453:     moralisDiscoverySource,      // Base
+	11155111: moralisDiscoverySource,      // Sepolia
+}
+
+// BudgetDiscoverySource returns the expected source and whether the chain is
+// qualified for signing. Other chains retain Moralis for unsigned preparation.
+func BudgetDiscoverySource(chain int64) (source string, signingQualified bool) {
+	if source, ok := budgetSigningSources[chain]; ok {
+		return source, true
 	}
+	return moralisDiscoverySource, false
 }
 
 // BudgetSigningEnabledForChain keeps deployment opt-in separate from protocol
@@ -21,7 +35,7 @@ func (c *Config) BudgetSigningEnabledForChain(chain int64) bool {
 	if c == nil || !c.WalletBudgetPreparationEnabled || !c.WalletBudgetSigningEnabled {
 		return false
 	}
-	if !budgetSigningChainQualified(chain) {
+	if _, qualified := BudgetDiscoverySource(chain); !qualified {
 		return false
 	}
 	if len(c.WalletBudgetSigningChains) == 0 {
@@ -39,7 +53,7 @@ func (c *Config) warnBudgetSigningChains(log logger.Logger) {
 			continue
 		}
 		seen[chain] = true
-		if !budgetSigningChainQualified(chain) {
+		if _, qualified := BudgetDiscoverySource(chain); !qualified {
 			log.Warn("Ignoring unqualified wallet_budget_signing_chains entry", "chain_id", chain)
 		}
 	}
