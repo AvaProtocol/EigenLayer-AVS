@@ -53,9 +53,11 @@ func TestBudgetAtomicResetAndInstall_MainnetForks(t *testing.T) {
 		blockNumber int64
 	}{
 		{1, "ETHEREUM_RPC_URL", 26_437_089},
+		{56, "BNB_RPC_URL", 139_412_280},
 		{8453, "BASE_RPC_URL", 58_780_333},
 		{130, "UNICHAIN_RPC_URL", 66_528_187},
 		{4663, "ROBINHOOD_RPC_URL", 138_094_680},
+		{42161, "ARBITRUM_RPC_URL", 533_409_697},
 	} {
 		t.Run(fmt.Sprint(network.chain), func(t *testing.T) {
 			url := os.Getenv(network.rpcEnv)

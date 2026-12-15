@@ -74,11 +74,7 @@ func BenchmarkGetTokenMetadata(b *testing.B) {
 }
 
 func TestWhitelistFileForChain(t *testing.T) {
-	filename, skip := whitelistFileForChain(ChainIDArbitrumOne)
-	if !skip || filename != "" {
-		t.Errorf("Arbitrum must skip the Ethereum whitelist, got file=%q skip=%v", filename, skip)
-	}
-	filename, skip = whitelistFileForChain(ChainIDBNBMainnet)
+	filename, skip := whitelistFileForChain(ChainIDBNBMainnet)
 	if skip || filename != "bnb-mainnet.json" {
 		t.Errorf("BNB must use bnb-mainnet.json, got file=%q skip=%v", filename, skip)
 	}
@@ -90,7 +86,7 @@ func TestWhitelistFileForChain(t *testing.T) {
 	if !skip || filename != "" {
 		t.Errorf("Optimism whitelist = (%q, skip=%v), want skip", filename, skip)
 	}
-	for chain, name := range map[uint64]string{ChainIDUnichainMainnet: "unichain.json", ChainIDRobinhoodMainnet: "robinhood.json"} {
+	for chain, name := range map[uint64]string{ChainIDUnichainMainnet: "unichain.json", ChainIDRobinhoodMainnet: "robinhood.json", ChainIDArbitrumOne: "arbitrum.json"} {
 		filename, skip = whitelistFileForChain(chain)
 		if skip || filename != name || catalogFileNameToChainID[filename] != chain {
 			t.Errorf("chain %d whitelist = (%q, skip=%v), want %q", chain, filename, skip, name)

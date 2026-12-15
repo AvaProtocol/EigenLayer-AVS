@@ -14,9 +14,11 @@ const (
 // Each qualified signing network must specify the source Studio attests to.
 var budgetSigningSources = map[int64]string{
 	1:        moralisDiscoverySource,      // Ethereum
+	56:       moralisDiscoverySource,      // BNB Chain
 	130:      approvalLogsDiscoverySource, // Unichain
 	4663:     approvalLogsDiscoverySource, // Robinhood Chain
 	8453:     moralisDiscoverySource,      // Base
+	42161:    moralisDiscoverySource,      // Arbitrum One
 	11155111: moralisDiscoverySource,      // Sepolia
 }
 

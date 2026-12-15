@@ -130,9 +130,7 @@ func (s *Server) UpdateWallet(ctx echo.Context, address generated.EthereumAddres
 	}
 	user := p.User
 
-	var body struct {
-		IsHidden *bool `json:"isHidden"`
-	}
+	var body generated.UpdateWalletRequest
 	if err := ctx.Bind(&body); err != nil {
 		return badRequest("WALLETS_BAD_REQUEST", "Invalid request body", err.Error())
 	}
@@ -140,7 +138,10 @@ func (s *Server) UpdateWallet(ctx echo.Context, address generated.EthereumAddres
 		return badRequest("WALLETS_NO_FIELDS", "No updatable fields supplied", "isHidden is the only supported field today.")
 	}
 
-	chainID := s.engine.ResolveUserChainID(user)
+	chainID, err := s.engine.ResolveRequestChainID(user, body.ChainId)
+	if err != nil {
+		return badRequest("WALLETS_BAD_CHAIN_ID", "Invalid chain", err.Error())
+	}
 	updated, err := s.engine.SetStoredWalletHidden(chainID, user.Address, string(address), *body.IsHidden)
 	if err != nil {
 		return walletInventoryError(err)

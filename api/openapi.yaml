@@ -1838,6 +1838,7 @@ components:
       type: object
       properties:
         isHidden: { type: boolean }
+        chainId: { $ref: '#/components/schemas/ChainId' }
 
     WithdrawRequest:
       type: object
@@ -3669,6 +3670,9 @@ paths:
       description: |
         Returns the platform execution fee, per-node COGS (gas, external
         API costs), and the workflow-level value-capture fee tier.
+        The optional body field `chainId` selects the network to price.
+        When omitted, the JWT audience chain is used if served, otherwise
+        the gateway default. An explicit unsupported chain returns 400.
       operationId: estimateWorkflowFees
       requestBody:
         required: true
@@ -4058,7 +4062,13 @@ paths:
     patch:
       tags: [Wallets]
       summary: Update wallet properties
-      description: 'Derived-wallet visibility is global across supported networks. Restoring an archived wallet requires capacity under the owner-wide active limit. Designated EOAs remain network-scoped.'
+      description: |
+        Derived-wallet visibility is shared across supported networks. Restoring
+        an archived wallet requires capacity under the owner-wide active limit.
+        For a designated EOA, visibility changes only on the network selected by
+        the optional body field `chainId`. When omitted, the JWT audience chain is
+        used if served, otherwise the gateway default. An explicit unsupported
+        chain returns 400.
       operationId: updateWallet
       requestBody:
         required: true
@@ -4071,6 +4081,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Wallet' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
