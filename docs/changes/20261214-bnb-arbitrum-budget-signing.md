@@ -48,6 +48,9 @@ The BNB Chain proof passed with 17 tokens at block 139412280 and the Arbitrum On
 
 ## Production rollout
 
-1. Publish the Arbitrum One catalog (protocols#46 and its version release), sync it here with `PROTOCOLS_VERSION` and `make sync-tokens`, and release the gateway.
-2. Run the canary on each chain: a fresh wallet installs a budget (owner-signed) and runs one batch send.
-3. Add 56 and 42161 to `wallet_budget_signing_chains` in avs-infra, run the release script and confirm `walletBudgetSigning: true` for both in `GET /networks`.
+The Arbitrum One catalog is published (`@avaprotocol/protocols` 1.4.0) and synced here. The production opt-in is already in place: avs-infra b873baa lists 56 and 42161 in `wallet_budget_signing_chains`, and it was synced to Railway on 2026-12-14. Until this binary is live, the production gateway ignores both entries as unqualified (`walletBudgetSigning: false`). Releasing it therefore turns budget signing on for both chains at once.
+
+1. Release the gateway, then confirm `walletBudgetSigning: true` for 56 and 42161 in `GET /networks`.
+2. Run the canary on each chain right after: a fresh wallet installs a budget (owner-signed) and runs one batch send.
+
+To release the gateway without enabling either chain, remove it from `wallet_budget_signing_chains` in avs-infra and sync that first.
