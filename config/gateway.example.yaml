@@ -23,10 +23,12 @@ wallet_budget_preparation_enabled: false
 # Public signer address of the trusted backend approval-inventory service.
 wallet_budget_discovery_signer: ""
 # Owner-signed budget changes. Keep off until the live release gates and
-# discovery canary pass. No paymaster; the wallet pays network fees.
+# discovery canary pass. The wallet pays network fees unless the request asks
+# for gasFunding: sponsored and the chain has a Gas Manager policy.
 wallet_budget_signing_enabled: false
 # Omitted/empty defaults to Sepolia. To enable qualified mainnets, list their
-# IDs explicitly: Ethereum (1), Base (8453), Unichain (130), Robinhood (4663).
+# IDs explicitly: Ethereum (1), BNB Chain (56), Base (8453), Unichain (130),
+# Robinhood (4663), Arbitrum One (42161).
 # Test each new chain in a canary before adding it to the production list.
 wallet_budget_signing_chains: [11155111]
 # Optional public retired signer identities, scoped by chain. Recognized grants

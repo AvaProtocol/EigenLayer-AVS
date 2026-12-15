@@ -14,14 +14,14 @@ import (
 
 func TestBudgetSigningRequiresExplicitMainnetRollout(t *testing.T) {
 	n := &Engine{config: &config.Config{WalletBudgetPreparationEnabled: true, WalletBudgetSigningEnabled: true}}
-	for _, chain := range []int64{1, 130, 4663, 8453} {
+	for _, chain := range []int64{1, 56, 130, 4663, 8453, 42161} {
 		require.ErrorContains(t, n.requireBudgetSigning(chain), "not enabled on this network")
 	}
-	n.config.WalletBudgetSigningChains = []int64{11155111, 1, 130, 4663, 8453, 56}
-	for _, chain := range []int64{11155111, 1, 130, 4663, 8453} {
+	n.config.WalletBudgetSigningChains = []int64{11155111, 1, 56, 130, 4663, 8453, 42161, 10}
+	for _, chain := range []int64{11155111, 1, 56, 130, 4663, 8453, 42161} {
 		require.NoError(t, n.requireBudgetSigning(chain))
 	}
-	require.Error(t, n.requireBudgetSigning(56), "configuration cannot qualify an unsupported deployment")
+	require.Error(t, n.requireBudgetSigning(10), "configuration cannot qualify an unsupported deployment")
 	n.config.WalletBudgetPreparationEnabled = false
 	require.Error(t, n.requireBudgetSigning(1))
 }
@@ -60,18 +60,21 @@ func TestBudgetResetQualifiedDeploymentsRemainAuthoritative(t *testing.T) {
 	}
 }
 
-// On these two networks every catalog token has passed the fork proof.
-// Require an explicit qualification decision when either catalog changes.
+// On these networks every catalog token has passed the fork proof.
+// Require an explicit qualification decision when any catalog changes.
+// Arbitrum One is a placeholder until its catalog ships, so it fails here on
+// purpose: sync tokenwhitelist/arbitrum.json from @avaprotocol/protocols and
+// list its fork-proven tokens in budgetAutomaticResetTokens.
 func TestBudgetResetTokensMatchExpansionChainCatalogs(t *testing.T) {
 	loadTokenCatalog(nil)
 	tokenCatalogMutex.RLock()
 	defer tokenCatalogMutex.RUnlock()
-	for _, chain := range []uint64{ChainIDUnichainMainnet, ChainIDRobinhoodMainnet} {
+	for _, chain := range []uint64{ChainIDBNBMainnet, ChainIDUnichainMainnet, ChainIDRobinhoodMainnet, ChainIDArbitrumOne} {
 		var catalog []common.Address
 		for addr := range tokenCatalog[chain] {
 			catalog = append(catalog, common.HexToAddress(addr))
 		}
-		require.NotEmpty(t, catalog, "missing catalog for chain %d", chain)
+		require.NotEmpty(t, catalog, "missing catalog for chain %d (Arbitrum One is a pending placeholder)", chain)
 		require.ElementsMatch(t, catalog, budgetAutomaticResetTokens[int64(chain)], "qualified reset tokens for chain %d", chain)
 	}
 }

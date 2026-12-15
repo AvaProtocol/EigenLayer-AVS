@@ -17,7 +17,31 @@ import "github.com/ethereum/go-ethereum/common"
 // approval first. TestBudgetResetQualifiedDeploymentsRemainAuthoritative keeps
 // every entry a catalog token; a new catalog token is added here only with the
 // fork proof passing for it.
+//
+// PLACEHOLDER: Arbitrum One (42161) is qualified for signing but has no entry
+// yet, because its catalog is still pending in @avaprotocol/protocols.
+// TestBudgetResetTokensMatchExpansionChainCatalogs and the 42161 fork proof
+// fail until tokenwhitelist/arbitrum.json is synced and its tokens pass.
 var budgetAutomaticResetTokens = map[int64][]common.Address{
+	56: {
+		common.HexToAddress("0x1bdd3Cf7F79cfB8EdbB955f20ad99211551BA275"), // BNBx
+		common.HexToAddress("0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c"), // BTCB
+		common.HexToAddress("0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82"), // Cake
+		common.HexToAddress("0x2170Ed0880ac9A755fd29B2688956BD959F933F8"), // ETH (Binance-Peg)
+		common.HexToAddress("0xc5f0f7b66764F6ec8C8Dff7BA683102295E16409"), // FDUSD
+		common.HexToAddress("0xecAc9C5F704e954931349Da37F60E39f515c11c1"), // LBTC
+		common.HexToAddress("0x404460C6A5EdE2D891e8297795264fDe62ADBB75"), // LINK
+		common.HexToAddress("0xB0b84D294e0C75A6abe60171b70edEb2EFd14A1B"), // slisBNB
+		common.HexToAddress("0x4aae823a6a0b376De6A78e74eCC5b079d38cBCf7"), // SolvBTC
+		common.HexToAddress("0x211Cc4DD073734dA055fbF44a2b4667d5E5fE5d2"), // sUSDe
+		common.HexToAddress("0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d"), // USD1
+		common.HexToAddress("0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"), // USDC (Binance-Peg)
+		common.HexToAddress("0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"), // USDe
+		common.HexToAddress("0x55d398326f99059fF775485246999027B3197955"), // USDT (Binance-Peg)
+		common.HexToAddress("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"), // WBNB
+		common.HexToAddress("0x26c5e01524d2E6280A48F2c50fF6De7e52E9611C"), // wstETH
+		common.HexToAddress("0xcF6BB5389c92Bdda8a3747Ddb454cB7a64626C63"), // XVS
+	},
 	130: {
 		common.HexToAddress("0x8d58c0c60b8d6b88fa98b291a646db34d0f98258"), // RLUSD
 		common.HexToAddress("0x8f187aa05619a017077f5308904739877ce9ea21"), // UNI

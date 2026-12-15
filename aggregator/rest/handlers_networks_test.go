@@ -45,21 +45,21 @@ func TestListNetworksReportsBudgetSigningPerChain(t *testing.T) {
 		{
 			name: "empty list keeps Sepolia only",
 			cfg: &config.Config{
-				Chains:                         gatewayChains(8453, 1, 11155111, 84532, 130, 4663),
+				Chains:                         gatewayChains(8453, 1, 11155111, 84532, 130, 4663, 56, 42161),
 				WalletBudgetPreparationEnabled: true,
 				WalletBudgetSigningEnabled:     true,
 			},
-			signing: map[int64]bool{1: false, 130: false, 4663: false, 8453: false, 84532: false, 11155111: true},
+			signing: map[int64]bool{1: false, 56: false, 130: false, 4663: false, 8453: false, 42161: false, 84532: false, 11155111: true},
 		},
 		{
 			name: "activated mainnets",
 			cfg: &config.Config{
-				Chains:                         gatewayChains(8453, 1, 11155111, 84532, 130, 4663),
+				Chains:                         gatewayChains(8453, 1, 11155111, 84532, 130, 4663, 56, 42161, 10),
 				WalletBudgetPreparationEnabled: true,
 				WalletBudgetSigningEnabled:     true,
-				WalletBudgetSigningChains:      []int64{11155111, 1, 130, 4663, 8453},
+				WalletBudgetSigningChains:      []int64{11155111, 1, 56, 130, 4663, 8453, 42161, 10},
 			},
-			signing: map[int64]bool{1: true, 130: true, 4663: true, 8453: true, 84532: false, 11155111: true},
+			signing: map[int64]bool{1: true, 10: false, 56: true, 130: true, 4663: true, 8453: true, 42161: true, 84532: false, 11155111: true},
 		},
 		{
 			name: "an unqualified chain in the list stays off",
