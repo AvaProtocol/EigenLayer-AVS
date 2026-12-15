@@ -17,11 +17,6 @@ import "github.com/ethereum/go-ethereum/common"
 // approval first. TestBudgetResetQualifiedDeploymentsRemainAuthoritative keeps
 // every entry a catalog token; a new catalog token is added here only with the
 // fork proof passing for it.
-//
-// PLACEHOLDER: Arbitrum One (42161) is qualified for signing but has no entry
-// yet, because its catalog is still pending in @avaprotocol/protocols.
-// TestBudgetResetTokensMatchExpansionChainCatalogs and the 42161 fork proof
-// fail until tokenwhitelist/arbitrum.json is synced and its tokens pass.
 var budgetAutomaticResetTokens = map[int64][]common.Address{
 	56: {
 		common.HexToAddress("0x1bdd3Cf7F79cfB8EdbB955f20ad99211551BA275"), // BNBx
@@ -56,6 +51,34 @@ var budgetAutomaticResetTokens = map[int64][]common.Address{
 		common.HexToAddress("0xf177d86a28b520e3e396e4f3b96cd8e72d7dabd8"), // UNI
 		common.HexToAddress("0x5fc5360d0400a0fd4f2af552add042d716f1d168"), // USDG
 		common.HexToAddress("0x0bd7d308f8e1639fab988df18a8011f41eacad73"), // WETH
+	},
+	42161: {
+		common.HexToAddress("0xba5DdD1f9d7F570dc94a51479a000E3BCE967196"), // AAVE
+		common.HexToAddress("0x912CE59144191C1204E64559FE8253a0e49E6548"), // ARB
+		common.HexToAddress("0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"), // cbBTC
+		common.HexToAddress("0x1DEBd73E752bEaF79865Fd6446b0c970EaE7732f"), // cbETH
+		common.HexToAddress("0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1"), // DAI
+		common.HexToAddress("0x2416092f143378750bb29b79eD961ab195CcEea5"), // ezETH
+		common.HexToAddress("0x93C9932E4afa59201F0B5E63f7d816516F1669fE"), // FDUSD
+		common.HexToAddress("0x17FC002b466eEc40DaE837Fc4bE5c67993ddBd6F"), // FRAX
+		common.HexToAddress("0x7dfF72693f6A4149b17e7C6314655f6A9F7c8B33"), // GHO
+		common.HexToAddress("0xf97f4df75117a78c1A5a0DBb814Af92458539FB4"), // LINK
+		common.HexToAddress("0x93b346b6BC2548dA6A1E7d98E9a421B42541425b"), // LUSD
+		common.HexToAddress("0x46850aD61C2B7d64d08c9C754F45254596696984"), // PYUSD
+		common.HexToAddress("0xEC70Dcb4A1EFa46b8F2D97C310C9c4790ba5ffA8"), // rETH
+		common.HexToAddress("0x4186BFC76E2E237523CBC30FD220FE055156b41F"), // rsETH
+		common.HexToAddress("0x6c84a8f1c29108F47a79964b5Fe888D4f4D0dE40"), // tBTC
+		common.HexToAddress("0xFa7F8980b0f1E64A2062791cc3b0871572f1F7f0"), // UNI
+		common.HexToAddress("0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"), // USD₮0
+		common.HexToAddress("0xaf88d065e77c8cC2239327C5EDb3A432268e5831"), // USDC
+		common.HexToAddress("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8"), // USDC.e
+		common.HexToAddress("0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"), // USDe
+		common.HexToAddress("0x004B506865409877C9fA29bfb1ebA929984B9bbC"), // USDG
+		common.HexToAddress("0x6491c05A82219b8D1479057361ff1654749b876b"), // USDS
+		common.HexToAddress("0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f"), // WBTC
+		common.HexToAddress("0x35751007a407ca6FEFfE80b3cB397736D2cf4dbe"), // weETH
+		common.HexToAddress("0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"), // WETH
+		common.HexToAddress("0x5979D7b546E38E414F7E9822514be443A4800529"), // wstETH
 	},
 	11155111: {common.HexToAddress("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238")}, // USDC
 	1: {

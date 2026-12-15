@@ -1,0 +1,158 @@
+[
+  {
+    "id": "0xba5ddd1f9d7f570dc94a51479a000e3bce967196",
+    "name": "Aave Token",
+    "symbol": "AAVE",
+    "decimals": 18
+  },
+  {
+    "id": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+    "name": "Arbitrum",
+    "symbol": "ARB",
+    "decimals": 18
+  },
+  {
+    "id": "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+    "name": "Coinbase Wrapped BTC",
+    "symbol": "cbBTC",
+    "decimals": 8
+  },
+  {
+    "id": "0x1debd73e752beaf79865fd6446b0c970eae7732f",
+    "name": "Coinbase Wrapped Staked ETH",
+    "symbol": "cbETH",
+    "decimals": 18
+  },
+  {
+    "id": "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1",
+    "name": "Dai Stablecoin",
+    "symbol": "DAI",
+    "decimals": 18
+  },
+  {
+    "id": "0x2416092f143378750bb29b79ed961ab195cceea5",
+    "name": "Renzo Restaked ETH",
+    "symbol": "ezETH",
+    "decimals": 18
+  },
+  {
+    "id": "0x93c9932e4afa59201f0b5e63f7d816516f1669fe",
+    "name": "First Digital USD",
+    "symbol": "FDUSD",
+    "decimals": 18
+  },
+  {
+    "id": "0x17fc002b466eec40dae837fc4be5c67993ddbd6f",
+    "name": "Frax",
+    "symbol": "FRAX",
+    "decimals": 18
+  },
+  {
+    "id": "0x7dff72693f6a4149b17e7c6314655f6a9f7c8b33",
+    "name": "Gho Token",
+    "symbol": "GHO",
+    "decimals": 18
+  },
+  {
+    "id": "0xf97f4df75117a78c1a5a0dbb814af92458539fb4",
+    "name": "ChainLink Token",
+    "symbol": "LINK",
+    "decimals": 18
+  },
+  {
+    "id": "0x93b346b6bc2548da6a1e7d98e9a421b42541425b",
+    "name": "LUSD Stablecoin",
+    "symbol": "LUSD",
+    "decimals": 18
+  },
+  {
+    "id": "0x46850ad61c2b7d64d08c9c754f45254596696984",
+    "name": "PayPal USD",
+    "symbol": "PYUSD",
+    "decimals": 6
+  },
+  {
+    "id": "0xec70dcb4a1efa46b8f2d97c310c9c4790ba5ffa8",
+    "name": "Rocket Pool ETH",
+    "symbol": "rETH",
+    "decimals": 18
+  },
+  {
+    "id": "0x4186bfc76e2e237523cbc30fd220fe055156b41f",
+    "name": "KelpDao Restaked ETH",
+    "symbol": "rsETH",
+    "decimals": 18
+  },
+  {
+    "id": "0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40",
+    "name": "Arbitrum tBTC v2",
+    "symbol": "tBTC",
+    "decimals": 18
+  },
+  {
+    "id": "0xfa7f8980b0f1e64a2062791cc3b0871572f1f7f0",
+    "name": "Uniswap",
+    "symbol": "UNI",
+    "decimals": 18
+  },
+  {
+    "id": "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+    "name": "USD₮0",
+    "symbol": "USD₮0",
+    "decimals": 6
+  },
+  {
+    "id": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "name": "USD Coin",
+    "symbol": "USDC",
+    "decimals": 6
+  },
+  {
+    "id": "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8",
+    "name": "USD Coin (Arb1)",
+    "symbol": "USDC.e",
+    "decimals": 6
+  },
+  {
+    "id": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+    "name": "USDe",
+    "symbol": "USDe",
+    "decimals": 18
+  },
+  {
+    "id": "0x004b506865409877c9fa29bfb1eba929984b9bbc",
+    "name": "Global Dollar",
+    "symbol": "USDG",
+    "decimals": 6
+  },
+  {
+    "id": "0x6491c05a82219b8d1479057361ff1654749b876b",
+    "name": "USDS Stablecoin",
+    "symbol": "USDS",
+    "decimals": 18
+  },
+  {
+    "id": "0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f",
+    "name": "Wrapped BTC",
+    "symbol": "WBTC",
+    "decimals": 8
+  },
+  {
+    "id": "0x35751007a407ca6feffe80b3cb397736d2cf4dbe",
+    "name": "Wrapped eETH",
+    "symbol": "weETH",
+    "decimals": 18
+  },
+  {
+    "id": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+    "name": "Wrapped Ether",
+    "symbol": "WETH",
+    "decimals": 18
+  },
+  {
+    "id": "0x5979d7b546e38e414f7e9822514be443a4800529",
+    "name": "Wrapped liquid staked Ether 2.0",
+    "symbol": "wstETH",
+    "decimals": 18
+  }
+]

@@ -1,9 +1,9 @@
 # Wallet budgets on BNB Chain and Arbitrum One
 
 - **Date**: 2026-12-14
-- **Status**: In progress. BNB Chain is implemented; Arbitrum One waits for its token catalog.
+- **Status**: Implemented. Token lists synced from `@avaprotocol/protocols` 1.4.0, which publishes the Arbitrum One catalog.
 - **Branch**: feat/bnb-arbitrum-budget-signing
-- **Related**: chain expansion plan, Wave 1 (BNB Chain + Arbitrum); #956 and c5c14dc4 (the same change for Unichain and Robinhood Chain); #958 (sponsored budget installs); [Unichain and Robinhood Chain entry](20261214-unichain-robinhood-budget-signing.md); AvaProtocol/avs-infra#31
+- **Related**: chain expansion plan, Wave 1 (BNB Chain + Arbitrum); #956 and c5c14dc4 (the same change for Unichain and Robinhood Chain); #958 (sponsored budget installs); AvaProtocol/protocols#46 (Arbitrum One catalog); [Unichain and Robinhood Chain entry](20261214-unichain-robinhood-budget-signing.md); AvaProtocol/avs-infra#31
 
 ## Problem
 
@@ -21,14 +21,9 @@ All 17 tokens in `tokenwhitelist/bnb-mainnet.json` (`@avaprotocol/protocols` 1.3
 
 ### Arbitrum One
 
-Everything that does not depend on the token list is wired: the signing source, the fork case pinned at block 533409697 (`ARBITRUM_RPC_URL` or Alchemy `arb-mainnet`), the CI fork matrix, the Solidity chain guard, the `GET /networks` test and the example config. The token list is a deliberate placeholder that fails if left in:
+The catalog is `tokenwhitelist/arbitrum.json` from AvaProtocol/protocols#46, mapped to chain 42161 in `catalogFileNameToChainID` and `whitelistFileForChain`. All 26 tokens passed the fork proof at block 533409697 (`ARBITRUM_RPC_URL` or Alchemy `arb-mainnet`), each in its own forge run, and all 26 are in `budgetAutomaticResetTokens[42161]`: AAVE, ARB, cbBTC, cbETH, DAI, ezETH, FDUSD, FRAX, GHO, LINK, LUSD, PYUSD, rETH, rsETH, tBTC, UNI, USD₮0, USDC, USDC.e, USDe, USDG, USDS, WBTC, weETH, WETH and wstETH. None reverts on `approve(spender, 0)`, and none was paused or blocked the fixture wallet at that block. `TestBudgetResetTokensMatchExpansionChainCatalogs` covers 42161 as well.
 
-- `budgetAutomaticResetTokens` has no 42161 entry, so the 42161 fork proof fails with "each chain must run an owner install and metered session spend".
-- `TestBudgetResetTokensMatchExpansionChainCatalogs` fails with "missing catalog for chain 42161 (Arbitrum One is a pending placeholder)".
-
-To finish: release the Arbitrum catalog in `@avaprotocol/protocols` with sidecar file name `arbitrum` (the drift check rejects a hand-written `tokenwhitelist/*.json`), bump `PROTOCOLS_VERSION` and run `make sync-tokens`, map `arbitrum.json` in `catalogFileNameToChainID` and `whitelistFileForChain`, run the fork proof for every catalog token at the pinned block, and list the passing tokens under 42161. If that release also changes `bnb-mainnet.json`, rerun the BNB Chain proof.
-
-A preflight on the pinned Arbitrum block passed for native USDC, USD₮0, WETH and ARB. It shows the harness works on Arbitrum; it does not qualify those tokens, which wait for the released catalog.
+The proof ran on the catalog built from #46 before its release. The committed `arbitrum.json` comes from the published package (`PROTOCOLS_VERSION` and `make sync-tokens`), because the drift check rejects a hand-written file. The published 1.4.0 `arbitrum.json` is byte-identical to the file proved here, and 1.4.0 leaves `bnb-mainnet.json` unchanged, so no proof was rerun. A later release that changes either catalog needs the affected proofs rerun before merging.
 
 ### Gas funding after #958
 
@@ -36,8 +31,8 @@ A budget preparation is wallet-funded unless the request sets `gasFunding: spons
 
 ## Alternatives considered
 
-- **Keep 42161 out of `budgetSigningSources` until its catalog ships.** Rejected for this branch: the source does not depend on the token list, and the failing placeholder tests block a merge with an empty Arbitrum list. Enabling signing still needs the avs-infra opt-in. If that happened before the catalog, every Arbitrum ERC-20 route would be refused as unsupported, which fails closed.
-- **A sentinel address under 42161.** Rejected: it would put a fake token in a runtime table that `budgetResetTokenTested` reads. The missing entry fails the same tests without that.
+- **Keep 42161 out of `budgetSigningSources` until its catalog ships.** Rejected: the source does not depend on the token list. While the catalog was pending, the missing 42161 entry failed the catalog-match test and the 42161 fork proof, which blocked a merge. Signing would still have needed the avs-infra opt-in, and without a catalog every Arbitrum ERC-20 route is refused as unsupported, which fails closed.
+- **A sentinel address under 42161 while the catalog was pending.** Rejected: it would put a fake token in a runtime table that `budgetResetTokenTested` reads. The missing entry failed the same tests without that.
 
 ## Verification
 
@@ -46,13 +41,13 @@ go build ./...
 go vet ./core/config/ ./core/taskengine/ ./aggregator/rest/
 go test ./core/config/ ./aggregator/rest/ -count=1
 WALLET_BUDGET_MAINNET_FORK=1 go test -tags integration ./core/taskengine \
-  -run '^TestBudgetAtomicResetAndInstall_MainnetForks/56$' -count=1 -v -timeout 30m
+  -run '^TestBudgetAtomicResetAndInstall_MainnetForks/(56|42161)$' -count=1 -v -timeout 30m
 ```
 
-The BNB Chain proof passed with 17 tokens at block 139412280. Each token was also proved in its own forge run, and a negative control (Ethereum BNB at block 26437089) failed with "wrong reset refusal", which shows a per-token failure is detected. The factory, SemiModularAccount implementation, SingleSignerValidation, Allowlist, TimeRange and NativeTokenLimit modules and EntryPoint v0.7 are deployed on both chains, and the factory reports the pinned implementation.
+The BNB Chain proof passed with 17 tokens at block 139412280 and the Arbitrum One proof with 26 tokens at block 533409697. Each token on both chains was also proved in its own forge run, and a negative control (Ethereum BNB at block 26437089) failed with "wrong reset refusal", which shows a per-token failure is detected. The factory, SemiModularAccount implementation, SingleSignerValidation, Allowlist, TimeRange and NativeTokenLimit modules and EntryPoint v0.7 are deployed on both chains, and the factory reports the pinned implementation.
 
 ## Production rollout
 
-1. Finish the Arbitrum One step above and release the gateway.
+1. Publish the Arbitrum One catalog (protocols#46 and its version release), sync it here with `PROTOCOLS_VERSION` and `make sync-tokens`, and release the gateway.
 2. Run the canary on each chain: a fresh wallet installs a budget (owner-signed) and runs one batch send.
 3. Add 56 and 42161 to `wallet_budget_signing_chains` in avs-infra, run the release script and confirm `walletBudgetSigning: true` for both in `GET /networks`.

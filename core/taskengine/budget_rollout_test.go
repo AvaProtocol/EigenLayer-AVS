@@ -62,9 +62,6 @@ func TestBudgetResetQualifiedDeploymentsRemainAuthoritative(t *testing.T) {
 
 // On these networks every catalog token has passed the fork proof.
 // Require an explicit qualification decision when any catalog changes.
-// Arbitrum One is a placeholder until its catalog ships, so it fails here on
-// purpose: sync tokenwhitelist/arbitrum.json from @avaprotocol/protocols and
-// list its fork-proven tokens in budgetAutomaticResetTokens.
 func TestBudgetResetTokensMatchExpansionChainCatalogs(t *testing.T) {
 	loadTokenCatalog(nil)
 	tokenCatalogMutex.RLock()
@@ -74,7 +71,7 @@ func TestBudgetResetTokensMatchExpansionChainCatalogs(t *testing.T) {
 		for addr := range tokenCatalog[chain] {
 			catalog = append(catalog, common.HexToAddress(addr))
 		}
-		require.NotEmpty(t, catalog, "missing catalog for chain %d (Arbitrum One is a pending placeholder)", chain)
+		require.NotEmpty(t, catalog, "missing catalog for chain %d", chain)
 		require.ElementsMatch(t, catalog, budgetAutomaticResetTokens[int64(chain)], "qualified reset tokens for chain %d", chain)
 	}
 }
