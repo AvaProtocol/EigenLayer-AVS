@@ -18,6 +18,25 @@ import "github.com/ethereum/go-ethereum/common"
 // every entry a catalog token; a new catalog token is added here only with the
 // fork proof passing for it.
 var budgetAutomaticResetTokens = map[int64][]common.Address{
+	56: {
+		common.HexToAddress("0x1bdd3Cf7F79cfB8EdbB955f20ad99211551BA275"), // BNBx
+		common.HexToAddress("0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c"), // BTCB
+		common.HexToAddress("0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82"), // Cake
+		common.HexToAddress("0x2170Ed0880ac9A755fd29B2688956BD959F933F8"), // ETH (Binance-Peg)
+		common.HexToAddress("0xc5f0f7b66764F6ec8C8Dff7BA683102295E16409"), // FDUSD
+		common.HexToAddress("0xecAc9C5F704e954931349Da37F60E39f515c11c1"), // LBTC
+		common.HexToAddress("0x404460C6A5EdE2D891e8297795264fDe62ADBB75"), // LINK
+		common.HexToAddress("0xB0b84D294e0C75A6abe60171b70edEb2EFd14A1B"), // slisBNB
+		common.HexToAddress("0x4aae823a6a0b376De6A78e74eCC5b079d38cBCf7"), // SolvBTC
+		common.HexToAddress("0x211Cc4DD073734dA055fbF44a2b4667d5E5fE5d2"), // sUSDe
+		common.HexToAddress("0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d"), // USD1
+		common.HexToAddress("0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"), // USDC (Binance-Peg)
+		common.HexToAddress("0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"), // USDe
+		common.HexToAddress("0x55d398326f99059fF775485246999027B3197955"), // USDT (Binance-Peg)
+		common.HexToAddress("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"), // WBNB
+		common.HexToAddress("0x26c5e01524d2E6280A48F2c50fF6De7e52E9611C"), // wstETH
+		common.HexToAddress("0xcF6BB5389c92Bdda8a3747Ddb454cB7a64626C63"), // XVS
+	},
 	130: {
 		common.HexToAddress("0x8d58c0c60b8d6b88fa98b291a646db34d0f98258"), // RLUSD
 		common.HexToAddress("0x8f187aa05619a017077f5308904739877ce9ea21"), // UNI
@@ -32,6 +51,34 @@ var budgetAutomaticResetTokens = map[int64][]common.Address{
 		common.HexToAddress("0xf177d86a28b520e3e396e4f3b96cd8e72d7dabd8"), // UNI
 		common.HexToAddress("0x5fc5360d0400a0fd4f2af552add042d716f1d168"), // USDG
 		common.HexToAddress("0x0bd7d308f8e1639fab988df18a8011f41eacad73"), // WETH
+	},
+	42161: {
+		common.HexToAddress("0xba5DdD1f9d7F570dc94a51479a000E3BCE967196"), // AAVE
+		common.HexToAddress("0x912CE59144191C1204E64559FE8253a0e49E6548"), // ARB
+		common.HexToAddress("0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"), // cbBTC
+		common.HexToAddress("0x1DEBd73E752bEaF79865Fd6446b0c970EaE7732f"), // cbETH
+		common.HexToAddress("0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1"), // DAI
+		common.HexToAddress("0x2416092f143378750bb29b79eD961ab195CcEea5"), // ezETH
+		common.HexToAddress("0x93C9932E4afa59201F0B5E63f7d816516F1669fE"), // FDUSD
+		common.HexToAddress("0x17FC002b466eEc40DaE837Fc4bE5c67993ddBd6F"), // FRAX
+		common.HexToAddress("0x7dfF72693f6A4149b17e7C6314655f6A9F7c8B33"), // GHO
+		common.HexToAddress("0xf97f4df75117a78c1A5a0DBb814Af92458539FB4"), // LINK
+		common.HexToAddress("0x93b346b6BC2548dA6A1E7d98E9a421B42541425b"), // LUSD
+		common.HexToAddress("0x46850aD61C2B7d64d08c9C754F45254596696984"), // PYUSD
+		common.HexToAddress("0xEC70Dcb4A1EFa46b8F2D97C310C9c4790ba5ffA8"), // rETH
+		common.HexToAddress("0x4186BFC76E2E237523CBC30FD220FE055156b41F"), // rsETH
+		common.HexToAddress("0x6c84a8f1c29108F47a79964b5Fe888D4f4D0dE40"), // tBTC
+		common.HexToAddress("0xFa7F8980b0f1E64A2062791cc3b0871572f1F7f0"), // UNI
+		common.HexToAddress("0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"), // USD₮0
+		common.HexToAddress("0xaf88d065e77c8cC2239327C5EDb3A432268e5831"), // USDC
+		common.HexToAddress("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8"), // USDC.e
+		common.HexToAddress("0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"), // USDe
+		common.HexToAddress("0x004B506865409877C9fA29bfb1ebA929984B9bbC"), // USDG
+		common.HexToAddress("0x6491c05A82219b8D1479057361ff1654749b876b"), // USDS
+		common.HexToAddress("0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f"), // WBTC
+		common.HexToAddress("0x35751007a407ca6FEFfE80b3cB397736D2cf4dbe"), // weETH
+		common.HexToAddress("0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"), // WETH
+		common.HexToAddress("0x5979D7b546E38E414F7E9822514be443A4800529"), // wstETH
 	},
 	11155111: {common.HexToAddress("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238")}, // USDC
 	1: {
