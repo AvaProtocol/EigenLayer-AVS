@@ -27,7 +27,7 @@ The proof ran on the catalog built from #46 before its release. The committed `a
 
 ### Gas funding after #958
 
-A budget preparation is wallet-funded unless the request sets `gasFunding: sponsored`. A sponsored request needs the chain's Alchemy Gas Manager policy (`SponsorshipPolicyID`), and fails with `BUDGET_SPONSORSHIP_UNAVAILABLE` rather than falling back to the wallet. The production chain rows for 56 and 42161 use the Alchemy bundler and inherit the shared policy ID, so a sponsored install is possible on both once signing is enabled, provided the policy covers those networks and accepts the owner operation. A wallet-funded install pays in the native token: BNB on BNB Chain, ETH on Arbitrum. `wallet_budget_max_fee_wei` is one value in native wei, so its 0.005 default is 0.005 BNB on BNB Chain, and the funding refusal keeps the code `BUDGET_FEE_INSUFFICIENT_ETH` there.
+A budget preparation is wallet-funded unless the request sets `gasFunding: sponsored`. A sponsored request needs the chain's Alchemy Gas Manager policy (`SponsorshipPolicyID`), and fails with `BUDGET_SPONSORSHIP_UNAVAILABLE` rather than falling back to the wallet. The production chain rows for 56 and 42161 use the Alchemy bundler and inherit the shared policy ID, so a sponsored install is possible on both once signing is enabled, provided the policy covers those networks and accepts the owner operation. Studio requests `gasFunding: sponsored` by default for Skill activation and offers a wallet-funded install only after a sponsorship refusal, so sponsorship on 56 and 42161 is the path every fresh wallet takes. A wallet-funded install pays in the native token: BNB on BNB Chain, ETH on Arbitrum. `wallet_budget_max_fee_wei` is one value in native wei, so its 0.005 default is 0.005 BNB on BNB Chain. The funding refusal keeps the code `BUDGET_FEE_INSUFFICIENT_ETH` for existing clients, and its detail names the chain's native coin (`services.NativeTokenSymbol`): "Add BNB for network fees" on BNB Chain, where Binance-Peg ETH cannot pay gas.
 
 ## Alternatives considered
 
@@ -51,6 +51,12 @@ The BNB Chain proof passed with 17 tokens at block 139412280 and the Arbitrum On
 The Arbitrum One catalog is published (`@avaprotocol/protocols` 1.4.0) and synced here. The production opt-in is already in place: avs-infra b873baa lists 56 and 42161 in `wallet_budget_signing_chains`, and it was synced to Railway on 2026-12-14. Until this binary is live, the production gateway ignores both entries as unqualified (`walletBudgetSigning: false`). Releasing it therefore turns budget signing on for both chains at once.
 
 1. Release the gateway, then confirm `walletBudgetSigning: true` for 56 and 42161 in `GET /networks`.
-2. Run the canary on each chain right after: a fresh wallet installs a budget (owner-signed) and runs one batch send.
+2. Run the canary on each chain right after, in Studio's default funding mode:
+   - Start from a smart wallet with zero native balance.
+   - Prepare with `gasFunding: sponsored` and assert the preparation returns `signing.gasFunding == "sponsored"`.
+   - Sign, submit and confirm the owner-signed install receipt, with the paymaster on the receipt.
+   - Fund the wallet separately and run one batch send.
+
+   A wallet-funded install alone does not prove this: it passes even when sponsorship fails for every fresh wallet on that chain.
 
 To release the gateway without enabling either chain, remove it from `wallet_budget_signing_chains` in avs-infra and sync that first.

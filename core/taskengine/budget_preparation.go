@@ -281,7 +281,7 @@ func (n *Engine) prepareBudgetPolicy(ctx context.Context, user *model.User, in S
 		}
 		var fee *preset.OwnerFundingError
 		if errors.As(err, &fee) {
-			return nil, budgetFundingRefusal(fee)
+			return nil, budgetFundingRefusal(in.ChainID, fee)
 		}
 		if errors.Is(err, config.ErrEOA7702ExecuteDisabled) || errors.Is(err, config.ErrEOADelegationMissing) || errors.Is(err, config.ErrSMA7702Unavailable) ||
 			errors.Is(err, preset.ErrOwnerAccountUnsupported) || errors.Is(err, preset.ErrOwnerConfiguration) {

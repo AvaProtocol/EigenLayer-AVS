@@ -4411,24 +4411,35 @@ paths:
       tags: [Policies]
       summary: Prepare a legacy typed grant or a stored unsigned budget operation
       description: |
-        With budget or approvalDiscovery, the experimental off-by-default
+        With budget or approvalDiscovery, the off-by-default
         wallet_budget_preparation_enabled path stores a priced unsigned owner
         operation and the exact intent/read/derived review. It requires a fresh
-        signed approvalDiscovery, explicitly self-funds, and returns signing.kind
-        owner_operation (personal_sign of raw userOpHash). It creates no usable
-        policy or hold. Budget submit needs the separate off-by-default
-        wallet_budget_signing_enabled flag and is limited to Sepolia.
+        signed approvalDiscovery and returns signing.kind owner_operation
+        (personal_sign of raw userOpHash). It creates no usable policy or hold.
+        Check GET /networks first: budget submission works only where that
+        chain's walletBudgetSigning is true (the separate off-by-default
+        wallet_budget_signing_enabled flag, and the chain listed in
+        wallet_budget_signing_chains; Sepolia when the list is empty).
+        Preparation itself does not apply the chain list.
+        gasFunding chooses who pays the owner operation's gas: source (the
+        default) prices a wallet-funded operation in the chain's native coin;
+        sponsored must obtain a paymaster quote or returns 409
+        BUDGET_SPONSORSHIP_UNAVAILABLE, and paying from the wallet then needs a
+        separate source preparation and owner signature.
         GET /wallets/{address}/policies/preparations/{id} recovers the same review.
         Missing/stale discovery returns 409 BUDGET_DISCOVERY_REQUIRED; incomplete
         discovery or failed reads return 503; 64 live unsigned records per owner
-        returns 429. Only tested token deployments may be reset automatically:
-        v1 Sepolia USDC. Other live allowances requiring reset return 409
-        BUDGET_RESET_UNSUPPORTED_TOKEN with token/spender; insufficient ETH returns
-        409 BUDGET_FEE_INSUFFICIENT_ETH with neededWei/availableWei.
+        returns 429. Only token deployments proven on a pinned fork for that
+        chain may be reset automatically; each qualified chain has its own list.
+        Other live allowances requiring reset return 409
+        BUDGET_RESET_UNSUPPORTED_TOKEN with token/spender. A wallet-funded
+        operation the wallet cannot pay for returns 409
+        BUDGET_FEE_INSUFFICIENT_ETH with neededWei/availableWei on every chain;
+        its detail names the chain's native coin (BNB on BNB Smart Chain).
         An incompatible delegated owner returns 409 EOA_DELEGATION_MISSING
         with ownerDelegate when the observed code is an EIP-7702 designation.
-        A quote above wallet_budget_max_fee_wei (default 0.005 ETH) returns
-        409 BUDGET_FEE_CEILING_EXCEEDED. Unsupported Permit2, NFT/operator or
+        A quote above wallet_budget_max_fee_wei (default 0.005 in the chain's
+        native coin) returns 409 BUDGET_FEE_CEILING_EXCEEDED. Unsupported Permit2, NFT/operator or
         unaudited spending targets return 409 BUDGET_ROUTE_UNSUPPORTED.
         Budget preparation and submission return 409 BUDGET_AUTHORITY_UNKNOWN
         for a live unrecognized validation authority; remove it in the wallet,

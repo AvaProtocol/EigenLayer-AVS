@@ -13,6 +13,7 @@ import (
 
 	"github.com/AvaProtocol/EigenLayer-AVS/core/chainio/aa"
 	"github.com/AvaProtocol/EigenLayer-AVS/core/config"
+	"github.com/AvaProtocol/EigenLayer-AVS/core/services"
 	"github.com/AvaProtocol/EigenLayer-AVS/model"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/preset"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/userop"
@@ -305,7 +306,7 @@ func (n *Engine) SubmitBudgetPolicyPreparation(ctx context.Context, user *model.
 		}
 		var funding *preset.OwnerFundingError
 		if errors.As(e, &funding) {
-			return nil, budgetFundingRefusal(funding)
+			return nil, budgetFundingRefusal(p.ChainID, funding)
 		}
 		if errors.Is(e, config.ErrEOA7702ExecuteDisabled) || errors.Is(e, config.ErrEOADelegationMissing) || errors.Is(e, config.ErrSMA7702Unavailable) ||
 			errors.Is(e, preset.ErrOwnerAccountUnsupported) || errors.Is(e, preset.ErrOwnerConfiguration) {
@@ -413,7 +414,10 @@ func (n *Engine) refuseUnsentBudget(p *BudgetPolicyPreparation, refusal error) e
 	return refusal
 }
 
-func budgetFundingRefusal(fee *preset.OwnerFundingError) error {
+// budgetFundingRefusal keeps BUDGET_FEE_INSUFFICIENT_ETH for clients that
+// already match on it, but names the coin that pays gas on the chain: BNB on
+// BNB Smart Chain, where Binance-Peg ETH cannot pay the fee.
+func budgetFundingRefusal(chainID int64, fee *preset.OwnerFundingError) error {
 	details := map[string]string{}
 	if fee.Required != nil {
 		details["neededWei"] = fee.Required.String()
@@ -421,7 +425,8 @@ func budgetFundingRefusal(fee *preset.OwnerFundingError) error {
 	if fee.Available != nil {
 		details["availableWei"] = fee.Available.String()
 	}
-	return &BudgetPolicyError{Code: BudgetFeeInsufficientCode, Detail: "Add ETH for network fees, then prepare the budget again.", Details: details}
+	detail := fmt.Sprintf("Add %s for network fees, then prepare the budget again.", services.NativeTokenSymbol(chainID))
+	return &BudgetPolicyError{Code: BudgetFeeInsufficientCode, Detail: detail, Details: details}
 }
 
 //nolint:gocyclo // Rebuild and compare each stored derivation at the same canonical snapshot.
