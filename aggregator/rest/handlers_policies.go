@@ -13,7 +13,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 	"github.com/labstack/echo/v4"
 
@@ -409,24 +408,12 @@ func erc20SpendCapFromAPI(spendCap generated.Erc20SpendCap) (*model.ERC20SpendCa
 // policyReadToAPI reconciles owner cleanup on list/detail requests only. Grant
 // writes and internal engine lookups keep their existing locking and reads.
 func (s *Server) policyReadToAPI(ctx context.Context, p *model.SessionPolicy) generated.SessionPolicy {
-	err := s.engine.RefreshSessionPolicyCleanup(ctx, p, s.policyCleanupRPC(p.ChainID))
+	err := s.engine.RefreshSessionPolicyCleanup(ctx, p, s.smartWalletRPCForChain(p.ChainID))
 	out := s.policyToAPI(p)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.logPolicyCleanupUnavailable(out, "verification", err)
 	}
 	return out
-}
-
-func (s *Server) policyCleanupRPC(chainID int64) *ethclient.Client {
-	if s.smartWalletRpcByChain != nil {
-		return s.smartWalletRpcByChain[chainID]
-	}
-	// Only a matching primary chain may use the single-chain client. A
-	// missing gateway client must never fall back to another chain.
-	if s.config != nil && s.config.SmartWallet != nil && s.config.SmartWallet.ChainID == chainID {
-		return s.smartWalletRpc
-	}
-	return nil
 }
 
 // policyToAPI renders a policy for responses. Grant material — install

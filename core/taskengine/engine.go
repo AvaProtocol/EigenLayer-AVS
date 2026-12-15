@@ -1221,6 +1221,19 @@ func (n *Engine) ResolveUserChainID(user *model.User) int64 {
 	return n.defaultChainID()
 }
 
+// ResolveRequestChainID uses the signed-in user's default when the caller omits
+// the chain. An explicit target must be served, so a typo cannot route the
+// operation to another network.
+func (n *Engine) ResolveRequestChainID(user *model.User, explicit *int64) (int64, error) {
+	if explicit == nil {
+		return n.ResolveUserChainID(user), nil
+	}
+	if *explicit <= 0 || !n.isChainConfigured(*explicit) {
+		return 0, fmt.Errorf("chainId %d is not configured on this gateway", *explicit)
+	}
+	return *explicit, nil
+}
+
 // resolveFactoryOverride picks the factory a wallet operation should use: an
 // explicit override, which is how a caller reaches a stored wallet created
 // under a pre-cutover factory, or else the MA v2 factory. The override's

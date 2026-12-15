@@ -47,11 +47,8 @@ func (s *Server) requireUser(ctx echo.Context) (*model.User, error) {
 	}
 	return &model.User{
 		Address: owner,
-		// Propagate the JWT-derived chain ID. Engine.GetWallet treats
-		// this as authoritative for the chain context. SetWallet and
-		// ListWallets still use their legacy owner-only signatures and
-		// always hit the gateway default — those handlers ignore this
-		// field today. Zero falls back to the gateway's default chain.
+		// The JWT audience supplies the default for requests with an optional
+		// chain. Handlers can select an explicit operation chain instead.
 		ChainID: authed.ChainID,
 	}, nil
 }

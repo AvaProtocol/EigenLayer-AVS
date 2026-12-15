@@ -2866,7 +2866,11 @@ type UnmeteredPermissionKind string
 
 // UpdateWalletRequest defines model for UpdateWalletRequest.
 type UpdateWalletRequest struct {
-	IsHidden *bool `json:"isHidden,omitempty"`
+	// ChainId Numeric chain ID (e.g. 11155111 for Sepolia, 8453 for Base). On
+	// chain-aware trigger/node configs this is required and must be a
+	// configured chain; on query/filter params it is optional.
+	ChainId  *ChainId `json:"chainId,omitempty"`
+	IsHidden *bool    `json:"isHidden,omitempty"`
 }
 
 // UserOpInnerCall defines model for UserOpInnerCall.
