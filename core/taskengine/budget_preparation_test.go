@@ -17,6 +17,7 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/userop"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/logger"
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/oklog/ulid/v2"
@@ -67,6 +68,91 @@ func (f *budgetPrepareFixture) prepare(t *testing.T) *BudgetPolicyPreparation {
 	require.NoError(t, err)
 	require.NotNil(t, p.BudgetPreparation)
 	return p.BudgetPreparation
+}
+
+// A budget signs the entire paymaster quote. A refresh or a config change can
+// never cause a second send with different funding under that signature.
+func TestSponsoredBudgetInstall(t *testing.T) {
+	f := newBudgetPrepareFixture(t)
+	f.n.config.WalletBudgetSigningEnabled = true
+	f.in.GasFunding = budgetGasSponsored
+	sw := f.n.ResolveSmartWalletConfig(f.in.ChainID)
+	sw.BundlerProvider = config.BundlerProviderAlchemy
+	sw.DisableGasSponsorship = false
+	sw.AlchemyPaymasterPolicyID = "install-policy"
+	pm := common.HexToAddress("0x5555555555555555555555555555555555555555")
+	f.n.budgetOwnerPrepareOverride = func(ctx context.Context, cfg *config.SmartWalletConfig, owner, sender common.Address, salt *big.Int, batch preset.OwnerBatch, l logger.Logger) (*preset.PreparedOwnerUserOp, error) {
+		require.Equal(t, "install-policy", cfg.SponsorshipPolicyID())
+		priced, err := f.backend.Prepare(ctx, cfg, owner, sender, salt, batch, l)
+		require.NoError(t, err)
+		priced.Operation.Paymaster = &pm
+		priced.Operation.PaymasterData = []byte{1, 2}
+		priced.Operation.PaymasterVerificationGasLimit = big.NewInt(25000)
+		priced.Operation.PaymasterPostOpGasLimit = big.NewInt(15000)
+		return priced, nil
+	}
+	p := f.prepare(t)
+	require.True(t, p.Sponsored)
+	require.Equal(t, "220000000000000", p.MaxFeeWei)
+	sig, err := crypto.Sign(accounts.TextHash(p.UserOpHash.Bytes()), f.ownerKey)
+	require.NoError(t, err)
+	p.Operation.PaymasterData[0]++
+	require.ErrorIs(t, validateStoredBudgetChange(p), ErrBudgetReadUnavailable)
+	sw.DisableGasSponsorship = true
+	_, err = f.n.SubmitBudgetPolicyPreparation(context.Background(), f.user, p.Wallet, p.ChainID, p.ID, sig)
+	require.ErrorContains(t, err, BudgetSponsorshipUnavailableCode)
+	sw.DisableGasSponsorship = false
+	backend := &budgetChangeFake{sendError: ownerRPCRejection{code: -32503, message: "AA32 paymaster expired"}}
+	f.n.budgetChangeBackend = backend
+	expired, err := f.n.SubmitBudgetPolicyPreparation(context.Background(), f.user, p.Wallet, p.ChainID, p.ID, sig)
+	require.NoError(t, err)
+	require.Equal(t, ownerSubmissionRejected, expired.State)
+	require.Contains(t, expired.Reason, "fresh quote")
+
+	replacement := f.prepare(t)
+	require.NotEqual(t, expired.UserOpHash, replacement.UserOpHash)
+	_, err = f.n.SubmitBudgetPolicyPreparation(context.Background(), f.user, p.Wallet, p.ChainID, replacement.ID, sig)
+	require.ErrorContains(t, err, "invalid owner signature")
+	require.EqualValues(t, 1, backend.sent.Load())
+
+	backend.sendError = nil
+	sig, err = crypto.Sign(accounts.TextHash(replacement.UserOpHash.Bytes()), f.ownerKey)
+	require.NoError(t, err)
+	submitted, err := f.n.SubmitBudgetPolicyPreparation(context.Background(), f.user, p.Wallet, p.ChainID, replacement.ID, sig)
+	require.NoError(t, err)
+	require.Equal(t, ownerSubmissionSubmitted, submitted.State)
+	require.Equal(t, pm, *submitted.Operation.Paymaster)
+	require.Equal(t, []byte{1, 2}, submitted.Operation.PaymasterData)
+	backend.observation = budgetMined(submitted, true)
+	active, err := f.n.SubmitBudgetPolicyPreparation(context.Background(), f.user, p.Wallet, p.ChainID, replacement.ID, sig)
+	require.NoError(t, err)
+	require.Equal(t, budgetChangeActive, active.State)
+	require.EqualValues(t, 2, backend.sent.Load())
+}
+
+func TestBudgetSponsorRefusalNeverFallsBack(t *testing.T) {
+	f := newBudgetPrepareFixture(t)
+	f.n.config.WalletBudgetSigningEnabled = true
+	f.in.GasFunding = budgetGasSponsored
+	sw := f.n.ResolveSmartWalletConfig(f.in.ChainID)
+	sw.BundlerProvider = config.BundlerProviderAlchemy
+	sw.DisableGasSponsorship = false
+	sw.AlchemyPaymasterPolicyID = "install-policy"
+	attempts := 0
+	f.n.budgetOwnerPrepareOverride = func(context.Context, *config.SmartWalletConfig, common.Address, common.Address, *big.Int, preset.OwnerBatch, logger.Logger) (*preset.PreparedOwnerUserOp, error) {
+		attempts++
+		return nil, preset.ErrSponsorshipUnavailable
+	}
+	_, err := f.n.PrepareSessionPolicy(f.user, f.in)
+	require.ErrorContains(t, err, BudgetSponsorshipUnavailableCode)
+	require.Equal(t, 1, attempts)
+	sw.DisableGasSponsorship = true
+	_, err = f.n.PrepareSessionPolicy(f.user, f.in)
+	require.ErrorContains(t, err, BudgetSponsorshipUnavailableCode)
+	require.Equal(t, 1, attempts)
+	rows, err := f.n.db.GetByPrefix(budgetPreparationPrefix(f.user.Address))
+	require.NoError(t, err)
+	require.Empty(t, rows)
 }
 
 func TestBudgetPrepareStoresExactReviewWithoutInstallingAuthority(t *testing.T) {

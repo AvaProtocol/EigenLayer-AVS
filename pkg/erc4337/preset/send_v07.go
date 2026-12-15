@@ -2,6 +2,7 @@ package preset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/userop"
 	"github.com/AvaProtocol/EigenLayer-AVS/pkg/logger"
 )
+
+var ErrSponsorshipUnavailable = errors.New("gas manager declined to sponsor")
 
 // SendUserOpMAv2 is the v0.7 counterpart to SendUserOp: it takes the same
 // inputs, builds a Modular Account v2 operation, and returns once the
@@ -648,7 +651,7 @@ func priceOperationV07(
 			// Deliberately fatal. See SendUserOpV07's contract: falling through
 			// to an unsponsored send would spend the account's own balance on
 			// an operation the policy just refused to fund.
-			return fmt.Errorf("gas manager declined to sponsor: %w", err)
+			return fmt.Errorf("%w: %w", ErrSponsorshipUnavailable, err)
 		}
 		l.Debug("operation sponsored", "paymaster", op.Paymaster.Hex())
 		return nil
