@@ -281,6 +281,16 @@ func (ms *MoralisService) GetNativeTokenSymbol(chainID int64) string {
 	return "ETH" // Default fallback
 }
 
+// NativeTokenSymbol is GetNativeTokenSymbol without a MoralisService, for
+// user-facing copy that must name the coin that pays gas (BNB on BNB Smart
+// Chain) even when the gateway has no Moralis API key.
+func NativeTokenSymbol(chainID int64) string {
+	if chainToken, exists := getChainTokenMapping()[chainID]; exists {
+		return chainToken.Symbol
+	}
+	return "ETH"
+}
+
 // NativeUsdPriceIsLive reports whether GetNativeTokenPriceUSD can obtain a
 // native USD price for chainID. Unmapped IDs and ETH-natives inherit the ETH
 // fallback. Non-ETH natives without a Moralis Data API source (Hyperliquid

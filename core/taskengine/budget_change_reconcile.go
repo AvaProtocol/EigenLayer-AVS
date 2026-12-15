@@ -400,7 +400,7 @@ func (n *Engine) PrepareBudgetCancel(ctx context.Context, user *model.User, wall
 	if e != nil {
 		var funding *preset.OwnerFundingError
 		if errors.As(e, &funding) {
-			return nil, budgetFundingRefusal(funding)
+			return nil, budgetFundingRefusal(chain, funding)
 		}
 		return nil, e
 	}

@@ -237,6 +237,24 @@ func TestBudgetPreparationCannotReadAnotherOwnerWalletOrChain(t *testing.T) {
 	require.ErrorIs(t, err, ErrSessionPolicyNotFound)
 }
 
+// The refusal keeps its ETH-named code for existing clients, but tells the
+// owner which coin pays gas: Binance-Peg ETH cannot pay a fee on BNB Smart Chain.
+func TestBudgetFundingRefusalNamesTheChainsNativeCoin(t *testing.T) {
+	for chain, want := range map[int64]string{
+		1:     "Add ETH for network fees, then prepare the budget again.",
+		56:    "Add BNB for network fees, then prepare the budget again.",
+		42161: "Add ETH for network fees, then prepare the budget again.",
+	} {
+		err := budgetFundingRefusal(chain, &preset.OwnerFundingError{Required: big.NewInt(1234), Available: big.NewInt(100)})
+		var e *BudgetPolicyError
+		require.ErrorAs(t, err, &e, "chain %d", chain)
+		require.Equal(t, BudgetFeeInsufficientCode, e.Code, "chain %d", chain)
+		require.Equal(t, want, e.Detail, "chain %d", chain)
+		require.Equal(t, "1234", e.Details["neededWei"], "chain %d", chain)
+		require.Equal(t, "100", e.Details["availableWei"], "chain %d", chain)
+	}
+}
+
 func TestBudgetPreparationRefusesFeeShortfallAndChangedQuote(t *testing.T) {
 	for _, name := range []string{"fee", "calldata", "nonce", "paymaster", "signature", "gas", "base changed", "read failure"} {
 		t.Run(name, func(t *testing.T) {
@@ -280,6 +298,7 @@ func TestBudgetPreparationRefusesFeeShortfallAndChangedQuote(t *testing.T) {
 				require.ErrorAs(t, err, &e)
 				require.Equal(t, BudgetFeeInsufficientCode, e.Code)
 				require.Equal(t, "1234", e.Details["neededWei"])
+				require.Equal(t, "Add ETH for network fees, then prepare the budget again.", e.Detail)
 			}
 			rows, err := f.n.db.GetByPrefix(budgetPreparationPrefix(f.user.Address))
 			require.NoError(t, err)
