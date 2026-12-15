@@ -16,6 +16,7 @@ import (
 
 	sdklogging "github.com/Layr-Labs/eigensdk-go/logging"
 	"github.com/ethereum/go-ethereum/common"
+	ethmath "github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 	"github.com/labstack/echo/v4"
@@ -272,6 +273,22 @@ func TestPoliciesPrepareSignSubmitOverHTTP(t *testing.T) {
 		Erc20SpendCap:  body.Erc20SpendCap,
 		Signature:      fmt.Sprintf("0x%x", sig),
 	}
+	t.Run("the owner must sign for the policy chain", func(t *testing.T) {
+		otherChain := typed
+		otherChain.Domain.ChainId = ethmath.NewHexOrDecimal256(8453)
+		digest, _, err := apitypes.TypedDataAndHash(otherChain)
+		require.NoError(t, err)
+		signature, err := crypto.Sign(digest, rig.ownerKey)
+		require.NoError(t, err)
+		signature[64] += 27
+		wrongDomain := submit
+		wrongDomain.Signature = fmt.Sprintf("0x%x", signature)
+		refused := rig.call(t, wrongDomain, func(c echo.Context) error {
+			return rig.server.SubmitWalletPolicy(c, address)
+		}, nil)
+		require.Equal(t, http.StatusBadRequest, refused.Code)
+		require.Contains(t, refused.Body.String(), "POLICIES_BAD_SIGNATURE")
+	})
 	rec = rig.call(t, submit, func(c echo.Context) error {
 		return rig.server.SubmitWalletPolicy(c, address)
 	}, nil)

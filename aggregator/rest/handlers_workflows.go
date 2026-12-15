@@ -387,16 +387,11 @@ func (s *Server) EstimateWorkflowFees(ctx echo.Context) error {
 		return badRequest("FEES_BAD_REQUEST", "Invalid request body", err.Error())
 	}
 
-	// Route the fee estimator at the chain the request actually targets.
-	// In gateway mode the global smartWalletRpc lands on chains[0] = mainnet
-	// (see config.go's IsGateway fallback), so a Sepolia request would
-	// otherwise pull mainnet gas prices and check wallet bytecode on the
-	// wrong chain.
-	var reqChainID int64
-	if body.ChainId != nil {
-		reqChainID = *body.ChainId
+	chainID, err := s.engine.ResolveRequestChainID(user, body.ChainId)
+	if err != nil {
+		return badRequest("FEES_BAD_CHAIN_ID", "Invalid chain", err.Error())
 	}
-	_, smartWalletCfg := s.resolveSmartWalletForChain(reqChainID)
+	smartWalletCfg := s.engine.ResolveSmartWalletConfig(chainID)
 	if smartWalletCfg == nil {
 		return &restmw.HTTPError{
 			Status: http.StatusServiceUnavailable,
@@ -410,9 +405,9 @@ func (s *Server) EstimateWorkflowFees(ctx echo.Context) error {
 	// worker-routed reader (the gateway no longer holds direct chain-RPC
 	// connections for fee-estimator reads). In single-chain mode it's a
 	// direct reader wrapping the aggregator's own ethclient.
-	chainReader := taskengine.GetChainStateReaderForChain(uint64(reqChainID))
+	chainReader := taskengine.GetChainStateReaderForChain(uint64(chainID))
 	if chainReader == nil {
-		rpc, _ := s.resolveSmartWalletForChain(reqChainID)
+		rpc := s.smartWalletRPCForChain(chainID)
 		if rpc == nil {
 			return &restmw.HTTPError{
 				Status: http.StatusServiceUnavailable,
@@ -421,7 +416,7 @@ func (s *Server) EstimateWorkflowFees(ctx echo.Context) error {
 				Detail: "This aggregator instance was started without a chain-state reader for the requested chain.",
 			}
 		}
-		chainReader = taskengine.NewDirectChainStateReader(rpc, reqChainID)
+		chainReader = taskengine.NewDirectChainStateReader(rpc, chainID)
 	}
 
 	trigger, err := mapping.OpenAPIToProtoTrigger(body.Trigger)
@@ -449,6 +444,7 @@ func (s *Server) EstimateWorkflowFees(ctx echo.Context) error {
 	}
 
 	req := &avsproto.EstimateFeesReq{
+		ChainId:        chainID,
 		Trigger:        trigger,
 		Nodes:          nodes,
 		Edges:          edges,
@@ -459,9 +455,6 @@ func (s *Server) EstimateWorkflowFees(ctx echo.Context) error {
 	}
 	if body.Runner != nil {
 		req.Runner = string(*body.Runner)
-	}
-	if body.ChainId != nil {
-		req.ChainId = *body.ChainId
 	}
 
 	var feeRatesCfg *config.FeeRatesConfig

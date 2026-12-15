@@ -108,6 +108,18 @@ func (s *Server) resolveSmartWalletForChain(chainID int64) (*ethclient.Client, *
 	return rpc, sw
 }
 
+func (s *Server) smartWalletRPCForChain(chainID int64) *ethclient.Client {
+	if s.smartWalletRpcByChain != nil {
+		return s.smartWalletRpcByChain[chainID]
+	}
+	// Only a matching primary chain may use the single-chain client. A
+	// missing gateway client must never fall back to another chain.
+	if s.config != nil && s.config.SmartWallet != nil && s.config.SmartWallet.ChainID == chainID {
+		return s.smartWalletRpc
+	}
+	return nil
+}
+
 // Mount registers every REST route on the supplied Echo instance under
 // the /api/v1 prefix and installs the REST middleware stack. The
 // supplied router is typically the aggregator's existing HTTP server;

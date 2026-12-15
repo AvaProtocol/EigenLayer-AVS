@@ -27,7 +27,7 @@ import (
 const testAuthTemplate = `Please sign the below text for ownership verification.
 
 URI: https://app.avaprotocol.org
-Chain ID: 11155111
+Chain ID: %d
 Version: vTest
 Issued At: %s
 Expire At: %s
@@ -37,20 +37,14 @@ const authTimeLayout = "2006-01-02T15:04:05.000Z"
 
 var testJwtSecret = []byte("test-jwt-secret")
 
-// exchangeSignedMessage signs the canonical auth message with a fresh key,
-// expiring at expireAt, and posts it to AuthExchange.
-func exchangeSignedMessage(t *testing.T, expireAt time.Time) (*httptest.ResponseRecorder, error) {
-	return exchangeSignedMessageWithPartner(t, expireAt, nil)
-}
-
-func exchangeSignedMessageWithPartner(t *testing.T, expireAt time.Time, configure func(*Server, *http.Request, ed25519.PrivateKey, jwt.MapClaims)) (*httptest.ResponseRecorder, error) {
+func signedWalletAuthRequest(t *testing.T, chainID int64, expireAt time.Time) (*http.Request, common.Address) {
 	t.Helper()
 	pk, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatalf("key: %v", err)
 	}
 	owner := crypto.PubkeyToAddress(pk.PublicKey)
-	message := fmt.Sprintf(testAuthTemplate,
+	message := fmt.Sprintf(testAuthTemplate, chainID,
 		time.Now().UTC().Format(authTimeLayout),
 		expireAt.UTC().Format(authTimeLayout),
 		owner.Hex())
@@ -69,6 +63,18 @@ func exchangeSignedMessageWithPartner(t *testing.T, expireAt time.Time, configur
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth:exchange", strings.NewReader(string(body)))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	return req, owner
+}
+
+// exchangeSignedMessage signs the canonical auth message with a fresh key,
+// expiring at expireAt, and posts it to AuthExchange.
+func exchangeSignedMessage(t *testing.T, expireAt time.Time) (*httptest.ResponseRecorder, error) {
+	return exchangeSignedMessageWithPartner(t, expireAt, nil)
+}
+
+func exchangeSignedMessageWithPartner(t *testing.T, expireAt time.Time, configure func(*Server, *http.Request, ed25519.PrivateKey, jwt.MapClaims)) (*httptest.ResponseRecorder, error) {
+	t.Helper()
+	req, owner := signedWalletAuthRequest(t, 11155111, expireAt)
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
