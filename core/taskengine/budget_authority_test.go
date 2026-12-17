@@ -2,6 +2,7 @@ package taskengine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/big"
@@ -139,8 +140,15 @@ func (f *budgetInventoryRPC) GetLogs(ctx context.Context, query struct {
 		if log.BlockNumber < from || log.BlockNumber > to {
 			continue
 		}
-		if len(query.Addresses) != 1 || query.Addresses[0] != log.Address || len(query.Topics) == 0 || len(query.Topics[0]) != 1 || query.Topics[0][0] != log.Topics[0] {
+		if len(query.Addresses) != 1 || len(query.Topics) == 0 || len(query.Topics[0]) != 1 {
 			return nil, errors.New("wrong budget inventory filter")
+		}
+		// Filter the way a node does, so deployment and install events can share one list.
+		if query.Addresses[0] != log.Address || len(log.Topics) == 0 || query.Topics[0][0] != log.Topics[0] {
+			continue
+		}
+		if len(query.Topics) > 2 && len(query.Topics[2]) == 1 && (len(log.Topics) < 3 || log.Topics[2] != query.Topics[2][0]) {
+			continue
 		}
 		logs = append(logs, log)
 	}
@@ -194,6 +202,39 @@ func newBudgetInventoryView(t *testing.T, head, deployed, blockRange uint64) (*p
 	t.Cleanup(func() { storage.Destroy(db.(*storage.BadgerStorage)) })
 	n := &Engine{db: db, smartWalletConfig: &config.SmartWalletConfig{EthRpcUrl: httpServer.URL, BudgetLogBlockRange: blockRange}}
 	return &pinnedBudgetView{chain: chain, block: f.block, n: n, chainID: testPolicyChain}, f
+}
+
+func budgetAccountDeployedLog(sender common.Address, block uint64) types.Log {
+	return types.Log{Address: preset.EntryPointV07(), BlockNumber: block, BlockHash: budgetInventoryBlockHash(block), Topics: []common.Hash{budgetAccountDeployed, common.HexToHash("0x0abc"), common.BytesToHash(sender.Bytes())}, Data: make([]byte, 64)}
+}
+
+func storeBudgetHoldFrom(t *testing.T, v *pinnedBudgetView, owner, wallet common.Address, nonce string, fromBlock uint64) {
+	t.Helper()
+	hold := &BudgetHold{Owner: owner, Wallet: wallet, ChainID: v.chainID, Nonce: nonce, FromBlock: fromBlock, Released: true}
+	raw, err := json.Marshal(hold)
+	require.NoError(t, err)
+	require.NoError(t, v.n.db.Set(budgetHoldKey(hold), raw))
+}
+
+func savedBudgetInventoryStart(t *testing.T, v *pinnedBudgetView, wallet common.Address) uint64 {
+	t.Helper()
+	raw, err := v.n.db.GetKey(budgetAuthorityInventoryKey(v.chainID, wallet))
+	require.NoError(t, err)
+	var inventory budgetAuthorityInventory
+	require.NoError(t, json.Unmarshal(raw, &inventory))
+	return inventory.Start.Number
+}
+
+func numberedBudgetCodeReads(f *budgetInventoryRPC) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	count := 0
+	for _, read := range f.codeReads {
+		if _, pinned := read.Hash(); !pinned {
+			count++
+		}
+	}
+	return count
 }
 
 func budgetInstallLog(f *budgetInventoryRPC, block uint64) types.Log {
@@ -254,6 +295,53 @@ func TestBudgetAuthoritiesDelegationDoesNotEraseEarlierInventory(t *testing.T) {
 	defer f.mu.Unlock()
 	require.Equal(t, [][2]uint64{{0, 2}, {3, 5}, {6, 8}, {9, 10}}, f.queries)
 	require.Len(t, f.codeReads, 1, "delegation history must not be binary-searched as if clearing code cleared storage")
+}
+
+func TestBudgetAuthoritiesFindDeploymentFromEntryPointWithoutHistoricalState(t *testing.T) {
+	// A full node: logs and headers for every block, state only at the pinned head.
+	v, f := newBudgetInventoryView(t, 40, 25, 5)
+	f.historyError = true
+	owner := common.HexToAddress("0xb1")
+	storeBudgetHoldFrom(t, v, owner, f.wallet, "0", 22)
+	storeBudgetHoldFrom(t, v, owner, f.wallet, "1", 31)
+	f.logs = []types.Log{
+		budgetAccountDeployedLog(common.HexToAddress("0xa2"), 23),
+		budgetAccountDeployedLog(f.wallet, 25),
+		budgetInstallLog(f, 25),
+	}
+	require.NoError(t, v.CheckAuthorities(context.Background(), owner, f.wallet))
+	require.Zero(t, numberedBudgetCodeReads(f), "the deployment block came from the event, not from historical code")
+	require.Equal(t, uint64(25), savedBudgetInventoryStart(t, v, f.wallet))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.Equal(t, [2]uint64{22, 26}, f.queries[0], "the event scan starts at the earliest hold")
+	require.Equal(t, 1, f.registrationCalls, "the constructor's install is still an inventory candidate")
+}
+
+func TestBudgetAuthoritiesFallBackToCodeHistoryWithoutDeploymentEvent(t *testing.T) {
+	for _, name := range []string{"no hold", "deployed before the hold"} {
+		t.Run(name, func(t *testing.T) {
+			v, f := newBudgetInventoryView(t, 40, 25, 5)
+			owner := common.HexToAddress("0xb1")
+			if name == "deployed before the hold" {
+				storeBudgetHoldFrom(t, v, owner, f.wallet, "0", 30)
+				f.logs = []types.Log{budgetAccountDeployedLog(f.wallet, 25)}
+			}
+			require.NoError(t, v.CheckAuthorities(context.Background(), owner, f.wallet))
+			require.NotZero(t, numberedBudgetCodeReads(f))
+			require.Equal(t, uint64(25), savedBudgetInventoryStart(t, v, f.wallet))
+		})
+	}
+}
+
+func TestBudgetAuthoritiesDeploymentEventScanFailureRemainsClosed(t *testing.T) {
+	v, f := newBudgetInventoryView(t, 40, 25, 5)
+	f.historyError = true
+	owner := common.HexToAddress("0xb1")
+	storeBudgetHoldFrom(t, v, owner, f.wallet, "0", 22)
+	from := uint64(27)
+	f.logErrorFrom = &from
+	require.ErrorIs(t, v.CheckAuthorities(context.Background(), owner, f.wallet), ErrBudgetReadUnavailable)
 }
 
 func TestBudgetAuthoritiesReadFailuresRemainClosed(t *testing.T) {
