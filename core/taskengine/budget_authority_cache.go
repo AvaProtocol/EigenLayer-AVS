@@ -142,9 +142,14 @@ func (v *pinnedBudgetView) newBudgetAuthorityInventory(ctx context.Context, owne
 	if err != nil {
 		return nil, err
 	}
-	start, err := budgetBlockAt(ctx, v.chain, new(big.Int).SetUint64(from))
+	start, err := budgetBlockAt(ctx, v.chain, new(big.Int).SetUint64(from.Number))
 	if err != nil {
 		return nil, err
+	}
+	// A deployment event read from one fork must not anchor an inventory on
+	// another: a later start could skip real validation installs.
+	if from.Hash != (common.Hash{}) && from.Hash != start.Hash {
+		return nil, fmt.Errorf("%w: account deployment event is not on the canonical chain", ErrBudgetReadUnavailable)
 	}
 	if err = v.VerifyCanonical(ctx); err != nil {
 		return nil, err

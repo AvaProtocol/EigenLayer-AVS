@@ -310,26 +310,44 @@ func TestBudgetAuthoritiesFindDeploymentFromEntryPointWithoutHistoricalState(t *
 		budgetInstallLog(f, 25),
 	}
 	require.NoError(t, v.CheckAuthorities(context.Background(), owner, f.wallet))
-	require.Zero(t, numberedBudgetCodeReads(f), "the deployment block came from the event, not from historical code")
+	require.Equal(t, 1, numberedBudgetCodeReads(f), "only the probe just before the earliest hold reads historical code")
 	require.Equal(t, uint64(25), savedBudgetInventoryStart(t, v, f.wallet))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	require.Equal(t, [2]uint64{22, 26}, f.queries[0], "the event scan starts at the earliest hold")
+	require.Equal(t, [2]uint64{25, 29}, f.queries[1], "the scan stops at the page holding the deployment")
 	require.Equal(t, 1, f.registrationCalls, "the constructor's install is still an inventory candidate")
 }
 
 func TestBudgetAuthoritiesFallBackToCodeHistoryWithoutDeploymentEvent(t *testing.T) {
-	for _, name := range []string{"no hold", "deployed before the hold"} {
+	for _, name := range []string{"no hold", "deployed before the hold", "no event after an empty probe"} {
 		t.Run(name, func(t *testing.T) {
 			v, f := newBudgetInventoryView(t, 40, 25, 5)
 			owner := common.HexToAddress("0xb1")
-			if name == "deployed before the hold" {
+			switch name {
+			case "deployed before the hold":
 				storeBudgetHoldFrom(t, v, owner, f.wallet, "0", 30)
 				f.logs = []types.Log{budgetAccountDeployedLog(f.wallet, 25)}
+			case "no event after an empty probe":
+				storeBudgetHoldFrom(t, v, owner, f.wallet, "0", 22)
 			}
 			require.NoError(t, v.CheckAuthorities(context.Background(), owner, f.wallet))
 			require.NotZero(t, numberedBudgetCodeReads(f))
 			require.Equal(t, uint64(25), savedBudgetInventoryStart(t, v, f.wallet))
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			switch name {
+			case "deployed before the hold":
+				// Code just before the hold sends it straight to the code search below it.
+				require.Equal(t, [2]uint64{25, 29}, f.queries[0], "no event scan after the hold")
+			case "no event after an empty probe":
+				// No code at 21, so the code search starts at the hold, not at genesis.
+				for _, read := range f.codeReads {
+					if number, ok := read.Number(); ok {
+						require.GreaterOrEqual(t, int64(number), int64(21))
+					}
+				}
+			}
 		})
 	}
 }
@@ -342,6 +360,21 @@ func TestBudgetAuthoritiesDeploymentEventScanFailureRemainsClosed(t *testing.T) 
 	from := uint64(27)
 	f.logErrorFrom = &from
 	require.ErrorIs(t, v.CheckAuthorities(context.Background(), owner, f.wallet), ErrBudgetReadUnavailable)
+}
+
+func TestBudgetAuthoritiesRejectDeploymentEventFromAnotherFork(t *testing.T) {
+	v, f := newBudgetInventoryView(t, 40, 25, 5)
+	f.historyError = true
+	owner := common.HexToAddress("0xb1")
+	storeBudgetHoldFrom(t, v, owner, f.wallet, "0", 22)
+	f.logs = []types.Log{budgetAccountDeployedLog(f.wallet, 25)}
+	// The canonical header at 25 is not the block the event came from.
+	f.blockHashes = map[uint64]common.Hash{25: common.HexToHash("0xbeef")}
+	err := v.CheckAuthorities(context.Background(), owner, f.wallet)
+	require.ErrorIs(t, err, ErrBudgetReadUnavailable)
+	require.Contains(t, err.Error(), "not on the canonical chain")
+	_, readErr := v.n.db.GetKey(budgetAuthorityInventoryKey(v.chainID, f.wallet))
+	require.Error(t, readErr, "a mismatched start is never saved")
 }
 
 func TestBudgetAuthoritiesReadFailuresRemainClosed(t *testing.T) {
