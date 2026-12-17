@@ -3,11 +3,16 @@ package taskengine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 
 	"github.com/AvaProtocol/EigenLayer-AVS/core/chainio/aa"
+	"github.com/AvaProtocol/EigenLayer-AVS/pkg/erc4337/preset"
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -15,6 +20,9 @@ import (
 // The event is an inventory candidate, never proof of current registration.
 // ERC-6900 v0.8 IModularAccount / Alchemy ModularAccount v2.0.1.
 var budgetValidationInstalled = crypto.Keccak256Hash([]byte("ValidationInstalled(address,uint32)"))
+
+// EntryPoint v0.7 emits this when a UserOperation's initCode deploys its sender.
+var budgetAccountDeployed = crypto.Keccak256Hash([]byte("AccountDeployed(bytes32,address,address,address)"))
 
 const BudgetRetiredGrantInstalledCode = "BUDGET_RETIRED_GRANT_INSTALLED"
 
@@ -37,7 +45,7 @@ func (v *pinnedBudgetView) CheckAuthorities(ctx context.Context, owner, wallet c
 		// verify the snapshot before treating its absence as established.
 		return v.VerifyCanonical(ctx)
 	}
-	candidates, err := v.budgetAuthorityCandidates(ctx, wallet, code)
+	candidates, err := v.budgetAuthorityCandidates(ctx, owner, wallet, code)
 	if err != nil {
 		return err
 	}
@@ -136,16 +144,48 @@ func (v *pinnedBudgetView) retiredBudgetGrantCleanup(ctx context.Context, wallet
 // including its constructor's install events. An EIP-7702 authorization can
 // clear code without clearing storage, so its code history is NOT such a
 // boundary: delegated accounts must retain the complete event history.
-func (v *pinnedBudgetView) budgetAuthorityFromBlock(ctx context.Context, wallet common.Address, code []byte) (uint64, error) {
+//
+// The returned block carries a hash only when it came from EntryPoint's
+// AccountDeployed event; the caller checks it against the canonical header.
+func (v *pinnedBudgetView) budgetAuthorityFromBlock(ctx context.Context, owner, wallet common.Address, code []byte) (BudgetBlock, error) {
 	if bytes.HasPrefix(code, []byte{0xef, 0x01, 0x00}) {
-		return 0, nil
+		return BudgetBlock{}, nil
 	}
-	low, high := uint64(0), v.block.Number
+	hint, hinted, err := v.earliestBudgetHoldBlock(owner, wallet)
+	if err != nil {
+		return BudgetBlock{}, err
+	}
+	if !hinted || hint > v.block.Number {
+		return v.codeHistoryDeployment(ctx, wallet, 0, v.block.Number)
+	}
+	low := uint64(0)
+	before, err := v.chain.CodeAt(ctx, wallet, new(big.Int).SetUint64(hint-1))
+	if err == nil {
+		if len(before) > 0 {
+			// Deployed before its first hold: no event after the hold can
+			// place it, so only the code search below the hold can.
+			return v.codeHistoryDeployment(ctx, wallet, 0, hint-1)
+		}
+		low = hint
+	}
+	// A node without that state (err != nil) can still serve the event.
+	deployed, found, err := v.entryPointDeploymentEvent(ctx, wallet, hint)
+	if err != nil {
+		return BudgetBlock{}, err
+	}
+	if found {
+		return deployed, nil
+	}
+	return v.codeHistoryDeployment(ctx, wallet, low, v.block.Number)
+}
+
+// The first block in [low, high] with the wallet's code, which high has.
+func (v *pinnedBudgetView) codeHistoryDeployment(ctx context.Context, wallet common.Address, low, high uint64) (BudgetBlock, error) {
 	for low < high {
 		mid := low + (high-low)/2
 		historical, err := v.chain.CodeAt(ctx, wallet, new(big.Int).SetUint64(mid))
 		if err != nil {
-			return 0, fmt.Errorf("%w: account deployment history at block %d: %w", ErrBudgetReadUnavailable, mid, err)
+			return BudgetBlock{}, fmt.Errorf("%w: account deployment history at block %d: %w", ErrBudgetReadUnavailable, mid, err)
 		}
 		if len(historical) == 0 {
 			low = mid + 1
@@ -153,7 +193,84 @@ func (v *pinnedBudgetView) budgetAuthorityFromBlock(ctx context.Context, wallet 
 			high = mid
 		}
 	}
-	return low, nil
+	return BudgetBlock{Number: low}, nil
+}
+
+// The earliest block this gateway recorded before sending one of the wallet's
+// owner operations, the operation that deploys a wallet at activation.
+// Released holds count: that activation settled long ago.
+func (v *pinnedBudgetView) earliestBudgetHoldBlock(owner, wallet common.Address) (uint64, bool, error) {
+	if v.n.db == nil {
+		return 0, false, fmt.Errorf("%w: storage unavailable", ErrBudgetReadUnavailable)
+	}
+	rows, err := v.n.db.GetByPrefix(budgetHoldPrefix(v.chainID, owner, wallet))
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: reading wallet holds: %w", ErrBudgetReadUnavailable, err)
+	}
+	from, hinted := uint64(0), false
+	for _, row := range rows {
+		var hold BudgetHold
+		if err = json.Unmarshal(row.Value, &hold); err != nil {
+			return 0, false, fmt.Errorf("%w: unreadable wallet hold: %w", ErrBudgetReadUnavailable, err)
+		}
+		// A zero FromBlock is not a recorded boundary, and would scan the whole chain.
+		if hold.FromBlock == 0 {
+			continue
+		}
+		if !hinted || hold.FromBlock < from {
+			from, hinted = hold.FromBlock, true
+		}
+	}
+	return from, hinted, nil
+}
+
+// Stops the page scan once a page holds the wallet's deployment.
+var errBudgetDeploymentFound = errors.New("account deployment found")
+
+// The block EntryPoint deployed the wallet in, read from its AccountDeployed
+// event rather than from historical code. A full node serves logs and headers
+// for every block but state only near its head, so the code search fails
+// there on its first probe (BNB Smart Chain, 2026-12-17). EntryPoint emits
+// AccountDeployed only for a sender with no code (AA10), and code can't be
+// removed after its creating transaction (EIP-6780), so the event's block is
+// the boundary the code search finds.
+//
+// Pages arrive in ascending block order, so the first page with a match holds
+// the earliest one and the scan stops there; a failure on a later page can't
+// discard it. The block keeps the event's hash for the canonical check.
+func (v *pinnedBudgetView) entryPointDeploymentEvent(ctx context.Context, wallet common.Address, from uint64) (BudgetBlock, bool, error) {
+	var deployed *types.Log
+	query := ethereum.FilterQuery{
+		FromBlock: new(big.Int).SetUint64(from),
+		ToBlock:   new(big.Int).SetUint64(v.block.Number),
+		Addresses: []common.Address{preset.EntryPointV07()},
+		Topics:    [][]common.Hash{{budgetAccountDeployed}, nil, {common.BytesToHash(wallet.Bytes())}},
+	}
+	err := v.forEachBudgetLogPage(ctx, query, func(logs []types.Log, _ uint64) error {
+		for _, log := range logs {
+			if log.Removed || len(log.Topics) != 3 || common.BytesToAddress(log.Topics[2].Bytes()) != wallet {
+				continue
+			}
+			if deployed == nil || log.BlockNumber < deployed.BlockNumber {
+				match := log
+				deployed = &match
+			}
+		}
+		if deployed != nil {
+			return errBudgetDeploymentFound
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errBudgetDeploymentFound) {
+		return BudgetBlock{}, false, err
+	}
+	if deployed == nil {
+		return BudgetBlock{}, false, nil
+	}
+	if deployed.BlockHash == (common.Hash{}) {
+		return BudgetBlock{}, false, fmt.Errorf("%w: account deployment event has no block hash", ErrBudgetReadUnavailable)
+	}
+	return BudgetBlock{Number: deployed.BlockNumber, Hash: deployed.BlockHash}, true, nil
 }
 
 func (v *pinnedBudgetView) knownBudgetAuthorities(owner, wallet common.Address) (map[[24]byte]bool, error) {
