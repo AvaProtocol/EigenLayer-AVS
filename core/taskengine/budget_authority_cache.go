@@ -54,7 +54,7 @@ func budgetAuthorityInventoryKey(chain int64, wallet common.Address) []byte {
 // Serialize each wallet's backfill and checkpoints through the caller's
 // context, including the lock wait and RPCs. prepareBudgetPolicy already caps
 // its lock/RPC stage at one minute; completed finalized pages survive retries.
-func (v *pinnedBudgetView) budgetAuthorityCandidates(ctx context.Context, wallet common.Address, code []byte) (map[[24]byte]budgetAuthorityCandidate, error) {
+func (v *pinnedBudgetView) budgetAuthorityCandidates(ctx context.Context, owner, wallet common.Address, code []byte) (map[[24]byte]budgetAuthorityCandidate, error) {
 	release, err := v.n.budgetAuthorityLocks.acquire(ctx, budgetGateKey(v.chainID, common.Address{}, wallet))
 	if err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func (v *pinnedBudgetView) budgetAuthorityCandidates(ctx context.Context, wallet
 		return nil, err
 	}
 	if inventory == nil {
-		inventory, err = v.newBudgetAuthorityInventory(ctx, wallet, code)
+		inventory, err = v.newBudgetAuthorityInventory(ctx, owner, wallet, code)
 		if err != nil {
 			return nil, err
 		}
@@ -137,14 +137,19 @@ func (c *budgetAuthorityInventory) valid(chain int64, wallet common.Address) boo
 	return c.Cursor.Hash != (common.Hash{}) && c.Cursor.Number >= c.Start.Number
 }
 
-func (v *pinnedBudgetView) newBudgetAuthorityInventory(ctx context.Context, wallet common.Address, code []byte) (*budgetAuthorityInventory, error) {
-	from, err := v.budgetAuthorityFromBlock(ctx, wallet, code)
+func (v *pinnedBudgetView) newBudgetAuthorityInventory(ctx context.Context, owner, wallet common.Address, code []byte) (*budgetAuthorityInventory, error) {
+	from, err := v.budgetAuthorityFromBlock(ctx, owner, wallet, code)
 	if err != nil {
 		return nil, err
 	}
-	start, err := budgetBlockAt(ctx, v.chain, new(big.Int).SetUint64(from))
+	start, err := budgetBlockAt(ctx, v.chain, new(big.Int).SetUint64(from.Number))
 	if err != nil {
 		return nil, err
+	}
+	// A deployment event read from one fork must not anchor an inventory on
+	// another: a later start could skip real validation installs.
+	if from.Hash != (common.Hash{}) && from.Hash != start.Hash {
+		return nil, fmt.Errorf("%w: account deployment event is not on the canonical chain", ErrBudgetReadUnavailable)
 	}
 	if err = v.VerifyCanonical(ctx); err != nil {
 		return nil, err
